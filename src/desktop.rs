@@ -99,6 +99,22 @@ fn tray_enabled() -> bool {
 }
 
 pub(crate) fn run(state: State) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::winit::platform::{
+            wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
+        };
+
+        // Match the desktop file and icon installed by scripts/build-linux.sh.
+        const APP_ID: &str = "com.myhli.smarteqpresetswitcher";
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .with_winit_window_attributes_hook(|attributes| {
+                let attributes = WindowAttributesExtWayland::with_name(attributes, APP_ID, APP_ID);
+                WindowAttributesExtX11::with_name(attributes, APP_ID, APP_ID)
+            })
+            .select()?;
+    }
     let ui = MainWindow::new()?;
     #[cfg(target_os = "windows")]
     fit_first_window(&ui);

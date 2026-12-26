@@ -59,17 +59,15 @@ pub fn status() -> Result<bool, AppError> {
     }
     #[cfg(target_os = "linux")]
     {
-        // Check if the autostart desktop entry exists and if the systemd
-        // service is enabled.
-        if !autostart_desktop_path()?.try_exists()? {
-            return Ok(false);
-        }
-        match Command::new("systemctl")
-            .args(["--user", "is-enabled", service_name()])
-            .output()
-        {
-            Ok(output) => Ok(output.status.success()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(service_path()?.try_exists()?),
+        // The tray checkbox represents login, not the separate boot-sync unit.
+        match fs::read_to_string(autostart_desktop_path()?) {
+            Ok(entry) => Ok(!entry.lines().any(|line| {
+                matches!(
+                    line.trim(),
+                    "Hidden=true" | "X-GNOME-Autostart-enabled=false"
+                )
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
@@ -116,18 +114,23 @@ pub fn enable() -> Result<(), AppError> {
         let content = format!(
             "[Desktop Entry]\nType=Application\nName=SmartEQPresetSwitcher\nComment=Start SmartEQPresetSwitcher at login\nExec={quoted_exe} --tray\nHidden=false\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
         );
-        write_text_file_atomically(&autostart_desktop_path()?, &content)?;
-
         let service_content = format!(
             "[Unit]\nDescription=SmartEQPresetSwitcher Boot Sync\n\n[Service]\nExecStart={quoted_exe} --boot-sync\nRestart=no\n\n[Install]\nWantedBy=default.target\n"
         );
         write_text_file_atomically(&service_path()?, &service_content)?;
-        if run_startup_command("systemctl", &["--user", "daemon-reload"])? {
+        if user_manager_online() {
+            run_startup_command("systemctl", &["--user", "daemon-reload"])?;
             run_startup_command("systemctl", &["--user", "enable", "--now", service_name()])?;
             // Linger is optional and may be denied by system policy. Without
             // it the startup entries still work when the user logs in.
             let _ = run_startup_command("loginctl", &["--no-ask-password", "enable-linger"]);
+        } else {
+            run_startup_command(
+                "systemctl",
+                &["--user", "--no-reload", "enable", service_name()],
+            )?;
         }
+        write_text_file_atomically(&autostart_desktop_path()?, &content)?;
         Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -166,7 +169,14 @@ pub fn disable() -> Result<(), AppError> {
     {
         let service = service_path()?;
         if service.try_exists()? {
-            run_startup_command("systemctl", &["--user", "disable", "--now", service_name()])?;
+            if user_manager_online() {
+                run_startup_command("systemctl", &["--user", "disable", "--now", service_name()])?;
+            } else {
+                run_startup_command(
+                    "systemctl",
+                    &["--user", "--no-reload", "disable", service_name()],
+                )?;
+            }
             ignore_not_found(fs::remove_file(service))?;
         }
         ignore_not_found(fs::remove_file(autostart_desktop_path()?))?;
@@ -214,6 +224,14 @@ fn service_path() -> Result<PathBuf, AppError> {
 #[cfg(target_os = "linux")]
 fn service_name() -> &'static str {
     "smart-eq-preset-switcher"
+}
+
+#[cfg(target_os = "linux")]
+fn user_manager_online() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "show", "--property=Version"])
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 #[cfg(target_os = "linux")]

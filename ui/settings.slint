@@ -29,7 +29,8 @@ export global Settings {
     in-out property <string> restart-command;
     in-out property <string> hint;
     in-out property <string> log-path;
-    in-out property <string> logs;
+    in-out property <[string]> logs;
+    in-out property <int> log-page;
     in-out property <string> message;
     callback run(string, string);
 }
@@ -329,12 +330,32 @@ component Logs inherits VerticalLayout {
     if Settings.log-path != "": Readout { caption: "Log file"; value: Settings.log-path; }
     TextEdit {
         read-only: true;
-        text: Settings.logs;
-        font-family: Settings.platform == "windows" ? "Consolas" : "monospace";
+        text: Settings.logs.length > 0 ? Settings.logs[Settings.log-page] : "";
+        changed text => { self.viewport-y = 0px; }
+        font-family: Studio.mono;
         font-size: 14px;
         wrap: word-wrap;
         vertical-stretch: 1;
         accessible-label: "Application log";
+    }
+    if Settings.logs.length > 1: HorizontalLayout {
+        height: 34px; spacing: 8px;
+        Button {
+            text: "Older"; enabled: Settings.log-page + 1 < Settings.logs.length;
+            clicked => { Settings.log-page += 1; }
+        }
+        Note {
+            text: "Page \{Settings.logs.length - Settings.log-page} of \{Settings.logs.length}";
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        Button {
+            text: "Newer"; enabled: Settings.log-page > 0;
+            clicked => { Settings.log-page -= 1; }
+        }
+        Button {
+            text: "Latest"; enabled: Settings.log-page > 0;
+            clicked => { Settings.log-page = 0; }
+        }
     }
 }
 

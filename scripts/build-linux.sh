@@ -139,6 +139,7 @@ Name=SmartEQPresetSwitcher
 Comment=Manage equalizer presets and export PipeWire filters
 Exec=$PKG_NAME --gui
 Icon=$ICON_NAME
+StartupWMClass=$ICON_NAME
 Terminal=false
 Categories=AudioVideo;Audio;
 StartupNotify=true

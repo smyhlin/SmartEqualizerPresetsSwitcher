@@ -41,11 +41,8 @@ fn write_install_script() -> Result<PathBuf, AppError> {
     Ok(script_path)
 }
 
-// ---------------------------------------------------------------------------
-// Linux PipeWire EQ constants
-// ---------------------------------------------------------------------------
 #[cfg(target_os = "linux")]
-const LINUX_EQ_SINK_NAME: &str = "smart-eq-preset-switcher.eq";
+use crate::linux_eq::{eq_sink_id, inspected_default_is_eq, EQ_SINK_NAME};
 
 #[cfg(target_os = "windows")]
 fn installer_log_path() -> PathBuf {
@@ -399,45 +396,146 @@ pub(crate) fn restart_linux_audio_services() -> Result<(), AppError> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn route_linux_audio_to_eq_sink() -> Result<(), AppError> {
-    if !command_available("pactl") {
-        append_log_line(
-            "INFO",
-            "pactl is unavailable; leaving PipeWire EQ node routing to the desktop sound settings.",
-        );
-        return Ok(());
+fn audio_command(program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    match Command::new(program).args(args).output() {
+        Ok(output) if output.status.success() => Some(output.stdout),
+        Ok(output) => {
+            append_log_line(
+                "WARN",
+                format!(
+                    "{program} {args:?}: {} stdout='{}' stderr='{}'",
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            );
+            None
+        }
+        Err(error) => {
+            append_log_line("WARN", format!("{program} {args:?}: {error}"));
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn eq_is_default(pactl: bool, wpctl: bool) -> bool {
+    if pactl {
+        if let Some(name) = audio_command("pactl", &["get-default-sink"]) {
+            let name = String::from_utf8_lossy(&name);
+            return name.trim() == EQ_SINK_NAME;
+        }
+    }
+    wpctl
+        && audio_command("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"])
+            .is_some_and(|output| inspected_default_is_eq(&String::from_utf8_lossy(&output)))
+}
+
+#[cfg(target_os = "linux")]
+fn select_eq_sink(pactl: bool) -> bool {
+    let wpctl = command_available("wpctl");
+    if eq_is_default(pactl, wpctl) {
+        return true;
     }
 
+    let pulse_requested =
+        pactl && audio_command("pactl", &["set-default-sink", EQ_SINK_NAME]).is_some();
+    let native_available = wpctl && command_available("pw-dump");
     append_log_line(
         "INFO",
-        "Setting SmartEQPresetSwitcher EQ as the default Pulse/PipeWire sink.",
+        format!("EQ routing: pactl={pactl}, wpctl={wpctl}, native fallback={native_available}"),
     );
 
-    let default_output = Command::new("pactl")
-        .args(["set-default-sink", LINUX_EQ_SINK_NAME])
-        .output();
-
-    match default_output {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            return Err(AppError::Message(format!(
-                "PipeWire EQ was generated, but pactl could not set it as default. stdout='{}' stderr='{}'",
-                stdout, stderr
-            )));
+    // After a service restart both node publication and default changes are asynchronous.
+    let mut requested_id = None;
+    for attempt in 0..=15 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        Err(error) => return Err(error.into()),
+        if eq_is_default(pactl, wpctl) {
+            return true;
+        }
+        if !native_available {
+            if !pulse_requested {
+                break;
+            }
+            continue;
+        }
+        if requested_id.is_some() || (pulse_requested && attempt < 3) {
+            continue;
+        }
+        let Some(dump) = audio_command("pw-dump", &[]) else {
+            continue;
+        };
+        match eq_sink_id(&dump) {
+            Ok(Some(id)) => {
+                append_log_line(
+                    "INFO",
+                    format!("Selecting {EQ_SINK_NAME} via wpctl set-default {id}"),
+                );
+                if audio_command("wpctl", &["set-default", &id.to_string()]).is_none() {
+                    break;
+                }
+                requested_id = Some(id);
+            }
+            Ok(None) => {
+                if attempt == 15 {
+                    append_log_line(
+                        "WARN",
+                        format!("No Audio/Sink named {EQ_SINK_NAME} in pw-dump"),
+                    );
+                }
+            }
+            Err(error) => {
+                append_log_line("WARN", format!("Invalid pw-dump output: {error}"));
+                break;
+            }
+        }
     }
+    if eq_is_default(pactl, wpctl) {
+        return true;
+    }
+    if pactl {
+        if let Some(name) = audio_command("pactl", &["get-default-sink"]) {
+            append_log_line(
+                "WARN",
+                format!(
+                    "Pulse default sink: {}",
+                    String::from_utf8_lossy(&name).trim()
+                ),
+            );
+        }
+    }
+    append_log_line(
+        "WARN",
+        format!("Could not verify {EQ_SINK_NAME} as default: pactl accepted={pulse_requested}, wpctl accepted node={requested_id:?}"),
+    );
+    false
+}
 
-    // Move already-playing streams too. Ignore per-stream failures because some
-    // applications intentionally pin their output device.
-    let script = r#"pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r input; do
+#[cfg(target_os = "linux")]
+pub(crate) fn route_linux_audio_to_eq_sink() -> Result<(), AppError> {
+    let pactl = command_available("pactl");
+    if !select_eq_sink(pactl) {
+        return Err(AppError::Message(
+            "Select SmartEQPresetSwitcher EQ in Sound Settings. See Logs for details.".into(),
+        ));
+    }
+    append_log_line(
+        "INFO",
+        "Verified SmartEQPresetSwitcher EQ as default output.",
+    );
+
+    // Move already-playing streams best-effort; some applications pin their device.
+    if pactl {
+        let script = r#"pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r input; do
   [ -n "$input" ] || continue
-  pactl move-sink-input "$input" smart-eq-preset-switcher.eq >/dev/null 2>&1 || true
+  pactl move-sink-input "$input" "$1" >/dev/null 2>&1 || true
 done"#;
-    let _ = Command::new("sh").args(["-c", script]).status();
-
+        let _ = Command::new("sh")
+            .args(["-c", script, "sh", EQ_SINK_NAME])
+            .status();
+    }
     Ok(())
 }
 
@@ -554,11 +652,19 @@ fn build_eq_backend_status(snapshot: PresetLibrary) -> EqBackendStatus {
                 "Choose a preset and press Apply. Linux exports are generated from the active preset.",
             )
         } else if export_exists && pipewire_config_exists {
-            (
-                "export_ready",
-                "Linux EQ export ready",
-                "The active preset is exported and a PipeWire filter-chain config snippet exists. Restart PipeWire or your session if you just created it, then route audio to the generated EQ node.",
-            )
+            if eq_is_default(command_available("pactl"), command_available("wpctl")) {
+                (
+                    "export_ready",
+                    "EQ is the default output",
+                    "SmartEQPresetSwitcher EQ is the system default. Apps with a fixed output may bypass it.",
+                )
+            } else {
+                (
+                    "export_ready",
+                    "EQ exported · routing unverified",
+                    "Select SmartEQPresetSwitcher EQ in Sound Settings. If it is missing, reload PipeWire.",
+                )
+            }
         } else if export_exists {
             (
                 "setup_needed",
@@ -1043,32 +1149,25 @@ pub fn reveal_path_in_explorer(path: String) -> Result<(), AppError> {
 
     #[cfg(target_os = "linux")]
     {
-        // On Linux fall back to xdg-open.  If the target is a file
-        // attempt to open its containing directory so the file is
-        // visible in a file manager.  If that fails, try opening the
-        // file directly as a last resort.
-        let open_result = if target.is_dir() {
-            Command::new("xdg-open").arg(&target).spawn()
+        // Reveal the containing directory; never execute a file as a fallback.
+        let folder = if target.is_dir() {
+            target.as_path()
         } else {
-            // For files, open the parent directory.  If there is no
-            // parent use the file path itself.
-            let parent = target.parent().unwrap_or(&target);
-            Command::new("xdg-open").arg(parent).spawn()
+            target.parent().unwrap_or(&target)
         };
-        match open_result {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                // Try opening the file directly.
-                if Command::new("xdg-open").arg(&target).spawn().is_ok() {
-                    return Ok(());
-                }
-                return Err(AppError::Message(format!(
-                    "Failed to open path '{}': {}",
-                    target.display(),
-                    e
-                )));
-            }
+        let status = Command::new("xdg-open").arg(folder).status().map_err(|e| {
+            AppError::Message(format!(
+                "Cannot open {} with xdg-open: {e}",
+                folder.display()
+            ))
+        })?;
+        if !status.success() {
+            return Err(AppError::Message(format!(
+                "Cannot open {}. Check your default file manager (xdg-open: {status}).",
+                folder.display()
+            )));
         }
+        return Ok(());
     }
 
     #[cfg(target_os = "macos")]

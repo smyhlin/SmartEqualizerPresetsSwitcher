@@ -13,6 +13,33 @@ use std::path::{Path, PathBuf};
 use crate::state::{write_text_file_atomically, AppError, AppState, APP_FOLDER_NAME};
 
 const PIPEWIRE_CONF_NAME: &str = "99-smart-eq-preset-switcher-parametric-eq.conf";
+pub(crate) const EQ_SINK_NAME: &str = "smart-eq-preset-switcher.eq";
+
+pub(crate) fn eq_sink_id(dump: &[u8]) -> Result<Option<u32>, serde_json::Error> {
+    // wpctl takes the global Node id, not object.serial or a Pulse sink index.
+    let objects: Vec<serde_json::Value> = serde_json::from_slice(dump)?;
+    Ok(objects.iter().find_map(|object| {
+        let props = &object["info"]["props"];
+        if object["type"] != "PipeWire:Interface:Node"
+            || props["node.name"] != EQ_SINK_NAME
+            || props["media.class"] != "Audio/Sink"
+        {
+            return None;
+        }
+        u32::try_from(object["id"].as_u64()?).ok()
+    }))
+}
+
+pub(crate) fn inspected_default_is_eq(inspect: &str) -> bool {
+    inspect.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim_start().trim_start_matches('*').trim() == "node.name"
+            && value.trim().trim_matches('"') == EQ_SINK_NAME
+    })
+}
+
 const STANDARD_GRAPHIC_BANDS: [f64; 31] = [
     20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0,
     500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0,
@@ -218,8 +245,8 @@ fn write_pipewire_filter_chain_config(
 #
 # This creates a virtual sink backed by PipeWire filter-chain and the builtin
 # param_eq filter. Route audio to "SmartEQPresetSwitcher EQ" in your desktop
-# sound settings, or set it as default with:
-#   pactl set-default-sink smart-eq-preset-switcher.eq
+# sound settings, or find its sink ID with wpctl status and run:
+#   wpctl set-default <sink-ID>
 
 context.modules = [
   {{
@@ -240,7 +267,7 @@ context.modules = [
         ]
       }}
       capture.props = {{
-        node.name = "smart-eq-preset-switcher.eq"
+        node.name = "{EQ_SINK_NAME}"
         node.description = "SmartEQPresetSwitcher EQ"
         media.class = "Audio/Sink"
         audio.channels = 2
@@ -317,6 +344,29 @@ fn export_at(state: &AppState, root: &Path) -> Result<Export, AppError> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn resolves_only_live_eq_sink_node_id() {
+        let dump = br#"[
+            {"id":3,"type":"PipeWire:Interface:Port","info":{"props":{"node.name":"smart-eq-preset-switcher.eq","media.class":"Audio/Sink"}}},
+            {"id":4,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"smart-eq-preset-switcher.eq","media.class":"Stream/Output/Audio"}}},
+            {"id":5,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"smart-eq-preset-switcher.eq.2","media.class":"Audio/Sink"}}},
+            {"id":64,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"smart-eq-preset-switcher.eq","media.class":"Audio/Sink","object.serial":819}}}
+        ]"#;
+        assert_eq!(eq_sink_id(dump).unwrap(), Some(64));
+        assert_eq!(eq_sink_id(b"[]").unwrap(), None);
+        assert!(eq_sink_id(b"broken").is_err());
+    }
+
+    #[test]
+    fn verifies_exact_default_node_not_description_or_variant() {
+        assert!(inspected_default_is_eq(
+            "id 64, type PipeWire:Interface:Node\n  * node.name = \"smart-eq-preset-switcher.eq\""
+        ));
+        assert!(!inspected_default_is_eq(
+            "node.description = \"smart-eq-preset-switcher.eq\"\nnode.name = \"smart-eq-preset-switcher.eq.2\""
+        ));
+    }
 
     #[test]
     fn bypass_survives_restart_and_preserves_graph_and_exports() -> Result<(), AppError> {

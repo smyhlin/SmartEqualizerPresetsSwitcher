@@ -48,7 +48,7 @@ Enable autorun from the installation you intend to keep: startup entries refer t
 - `autostart/smart-eq-preset-switcher.desktop` requests tray mode at desktop login.
 - `systemd/user/smart-eq-preset-switcher.service` runs `--boot-sync` through the user service manager.
 
-On Linux, enabling autorun also attempts `loginctl enable-linger` so the user manager can start before login. System policy may prevent this. Lingering is an account setting shared by other services; disabling the app's autorun does not turn it off. Inspect startup separately from audio routing:
+The login checkbox reflects the desktop autostart entry. If the user manager is offline, SmartEQ configures the boot-sync unit without starting it immediately. With a running user manager, enabling autorun also attempts `loginctl enable-linger` so the manager can start before login. System policy may prevent this. Lingering is shared by other services; disabling the app's autorun does not turn it off. Inspect startup separately from audio routing:
 
 ```bash
 systemctl --user is-enabled smart-eq-preset-switcher.service
@@ -83,7 +83,7 @@ Paths below are relative to the user config directory. Edit the library preset, 
 | `SmartEQPresetSwitcher/linux-eq/active-parametric-eq.txt` | Parametric input read by the PipeWire filter. |
 | `pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf` | Filter-chain definition for the virtual sink `smart-eq-preset-switcher.eq`. |
 
-**Preset exported only** means the raw export exists without a filter-chain snippet. **Linux EQ export ready** means the export and snippet exist. Neither confirms that a running stream uses the EQ sink.
+**Preset exported only** means the raw export exists without a filter-chain snippet. A generated PipeWire configuration is separate from the system's default output. If `pactl` reports `Failure: Not supported`, SmartEQ can use WirePlumber's `wpctl` with the PipeWire node ID. Check the default and existing streams separately.
 
 ### Disable EQ safely
 
@@ -112,7 +112,7 @@ journalctl --user -b -u pipewire.service -u pipewire-pulse.service -u wireplumbe
 
 Look for `smart-eq-preset-switcher.eq` in the sink list. Compare its index with the sink column in `pactl list short sink-inputs`. A default sink alone does not tell you where an existing stream plays. PulseAudio sink names and indices, WirePlumber IDs and PipeWire node names are not interchangeable.
 
-For desktop startup issues, open **Settings → Logs** or run the installed app from a terminal and inspect the log and user journal:
+**Settings → Logs** opens the latest page of the log tail. Use **Older**, **Newer** and **Latest** to navigate or **Open folder** for the full file. For startup issues, run the installed app from a terminal and inspect the log and user journal:
 
 ```bash
 smart-eq-preset-switcher --gui

@@ -178,6 +178,29 @@ fn restore(state: &State, path: String) -> Result<Outcome, AppError> {
     Ok(Outcome::Restored(warning))
 }
 
+// The software renderer uses bounded physical coordinates. A 64 KiB tail
+// can contain tens of thousands of lines, or a single very long diagnostic.
+fn log_pages(mut text: &str) -> Vec<slint::SharedString> {
+    let mut pages = Vec::new();
+    while !text.is_empty() {
+        let mut start = text.len();
+        let mut lines = 0;
+        for (i, ch) in text.char_indices().rev() {
+            lines += usize::from(ch == '\n' || ch == '\r');
+            if lines > 100 || text.len() - i > 4096 {
+                break;
+            }
+            start = i;
+        }
+        pages.push(text[start..].into());
+        text = &text[..start];
+    }
+    if pages.is_empty() {
+        pages.push("The log is empty.".into());
+    }
+    pages
+}
+
 fn run(ui: &MainWindow, state: &State, task: Task) {
     // Tray navigation can still open the editor while Settings is busy.
     let restoring = matches!(task, Task::Restore(_));
@@ -255,11 +278,10 @@ fn run(ui: &MainWindow, state: &State, task: Task) {
                 }
                 Ok(Outcome::Logs(log)) => {
                     panel.set_log_path(log.log_path.into());
-                    panel.set_logs(if log.exists {
-                        log.content.into()
-                    } else {
-                        "No log file yet.".into()
-                    });
+                    panel.set_log_page(0);
+                    panel.set_logs(slint::ModelRc::new(slint::VecModel::from(log_pages(
+                        &log.content,
+                    ))));
                     None
                 }
                 Err(error) => {
@@ -417,7 +439,7 @@ fn perform(
 
 #[cfg(test)]
 mod tests {
-    use super::needs_setup;
+    use super::{log_pages, needs_setup};
 
     #[test]
     fn protected_config_offers_migration_even_with_an_existing_library() {
@@ -425,6 +447,18 @@ mod tests {
         assert!(needs_setup("windows", false, true, apo, false));
         assert!(!needs_setup("windows", true, true, apo, false));
         assert!(!needs_setup("windows", false, false, apo, false));
+    }
+
+    #[test]
+    fn log_pages_keep_newest_text_and_bound_rendered_height() {
+        let text = format!("{}{}latest", "x\r\n".repeat(12000), "ї".repeat(9000));
+        let pages = log_pages(&text);
+        assert!(pages[0].ends_with("latest"));
+        for page in &pages {
+            assert!(page.len() <= 4096 && page.lines().count() <= 101);
+        }
+        let restored: String = pages.iter().rev().map(|p| p.as_str()).collect();
+        assert_eq!(restored, text);
     }
 
     #[test]
