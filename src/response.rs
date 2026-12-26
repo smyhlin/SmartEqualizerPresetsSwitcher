@@ -1,7 +1,7 @@
 //! Magnitude preview of the EQ in a draft, not a simulation of channel routing.
 
 use crate::ResponsePlot;
-use slint::{ModelRc, VecModel};
+use slint::{Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, PI};
 use std::fmt::Write;
 use std::str::SplitWhitespace;
@@ -23,7 +23,7 @@ static GRID: LazyLock<[(f64, f64); SAMPLES]> = LazyLock::new(|| {
     })
 });
 
-pub(crate) fn plot(text: &str, width: f32, height: f32) -> ResponsePlot {
+pub(crate) fn plot(text: &str) -> ResponsePlot {
     let mut partial = text.len() > MAX_BYTES;
     let text = if partial {
         // Stop at a complete line, including when the byte limit bisects a UTF-8 character.
@@ -129,22 +129,62 @@ pub(crate) fn plot(text: &str, width: f32, height: f32) -> ResponsePlot {
         };
     }
 
+    // Keep zero centered and expand in 6 dB increments instead of flattening
+    // deep notches against the lower edge of the plot.
     let mut points = Vec::with_capacity(SAMPLES);
-    let mut line = String::with_capacity(SAMPLES * 15);
-    for (i, db) in gains.into_iter().enumerate() {
+    let mut extent = 12.0_f64;
+    for db in gains {
         let db = db + preamp.unwrap_or_default();
+        extent = extent.max(db.abs());
         points.push(db as f32);
-        let x = f64::from(width) * i as f64 / (SAMPLES - 1) as f64;
-        let y = f64::from(height) * (0.5 - db / 24.0).clamp(0.0, 1.0);
-        let command = if i == 0 { 'M' } else { 'L' };
-        write!(line, "{command}{x:.2} {y:.2}").unwrap();
     }
+    let limit = (extent / 6.0).ceil() * 6.0;
     ResponsePlot {
-        line: line.into(),
+        limit: limit as i32,
         points: ModelRc::new(VecModel::from(points)),
         summary: summary.into(),
         partial,
     }
+}
+
+// A Slint software Path can blend its entire antialiased edge again on each
+// partial cursor repaint. Rasterize once per curve, size or theme instead.
+pub(crate) fn trace(curve: ResponsePlot, w: f32, h: f32, stroke: f32, ink: Color) -> Image {
+    use tiny_skia::{LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+
+    let width = w.round() as u32;
+    let height = h.round() as u32;
+    if width == 0 || height == 0 || curve.points.row_count() < 2 {
+        return Image::default();
+    }
+    let mut path = PathBuilder::new();
+    let step = (w - stroke) / (curve.points.row_count() - 1) as f32;
+    let scale = (h - stroke) / (2.0 * curve.limit as f32);
+    for (i, db) in curve.points.iter().enumerate() {
+        let x = stroke / 2.0 + i as f32 * step;
+        let y = h / 2.0 - db * scale;
+        if i == 0 {
+            path.move_to(x, y);
+        } else {
+            path.line_to(x, y);
+        }
+    }
+    let Some(path) = path.finish() else {
+        return Image::default();
+    };
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    let Some(mut canvas) = PixmapMut::from_bytes(pixels.make_mut_bytes(), width, height) else {
+        return Image::default();
+    };
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(ink.red(), ink.green(), ink.blue(), ink.alpha());
+    let style = Stroke {
+        width: stroke,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    canvas.stroke_path(&path, &paint, &style, Transform::identity(), None);
+    Image::from_rgba8_premultiplied(pixels)
 }
 
 fn is_filter(key: &str) -> bool {
@@ -310,7 +350,6 @@ fn add_graphic(value: &str, gains: &mut Curve, partial: &mut bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slint::Model;
 
     fn at(plot: &ResponsePlot, index: usize) -> f32 {
         plot.points.row_data(index).unwrap()
@@ -323,8 +362,6 @@ mod tests {
              Filter 1: ON HPQ Fc 35 Hz Q 0.70\n\
              Filter 2: ON LS Fc 80 Hz Gain 3.5 dB Q 0.70\n\
              Filter 3: ON PK Fc 55 Hz Gain 2.0 dB Q 1.00",
-            620.0,
-            180.0,
         );
         assert!(result.partial);
         assert_eq!(result.summary, "3 filters");
@@ -334,19 +371,13 @@ mod tests {
     }
 
     #[test]
-    fn graphic_interpolates_log_hz_and_clamps_only_the_drawing() {
-        let result = plot(
-            "Preamp: -2 dB\nGraphicEQ: 20000 22; 20 -18; 20 0;\nPreamp: -1 dB",
-            621.5,
-            180.0,
-        );
+    fn graphic_interpolates_log_hz_and_expands_scale_for_extremes() {
+        let result = plot("Preamp: -2 dB\nGraphicEQ: 20000 22; 20 -18; 20 0;\nPreamp: -1 dB");
         assert!(!result.partial);
         assert_eq!(at(&result, 0), -21.0);
         assert_eq!(at(&result, 100), -1.0);
         assert_eq!(at(&result, 200), 19.0);
-        assert!(result.line.starts_with("M0.00 180.00L"));
-        assert!(result.line.contains("L310.75 97.50L"));
-        assert!(result.line.ends_with("L621.50 0.00"));
+        assert_eq!(result.limit, 24);
     }
 
     #[test]
@@ -359,7 +390,7 @@ mod tests {
             ("LSC Fc 20 Hz Gain -8 dB Q 0.7", -4.0),
             ("PK Fc 20 Hz Gain 6 dB Q 1", 6.0),
         ] {
-            let result = plot(&format!("filter: on {params} # comment"), 640.0, 210.0);
+            let result = plot(&format!("filter: on {params} # comment"));
             assert!(!result.partial);
             assert!((at(&result, 0) - expected).abs() < 0.001, "{params}");
         }
@@ -370,26 +401,23 @@ mod tests {
         let mut draft = String::from("Preamp: 3 dB\nPreamp: -5 dB");
         draft.push_str(&" ".repeat(MAX_BYTES - draft.len() - 1));
         draft.push_str("é\nPreamp: 2 dB");
-        let result = plot(&draft, 320.0, 120.0);
+        let result = plot(&draft);
         assert!(result.partial);
         assert_eq!(at(&result, 100), 3.0);
     }
 
     #[test]
     fn ignored_and_invalid_drafts_do_not_imply_a_flat_response() {
-        let inactive = plot("# Preamp: 6 dB\nFilter 1: OFF HP Fc 500 Hz", 640.0, 210.0);
+        let inactive = plot("# Preamp: 6 dB\nFilter 1: OFF HP Fc 500 Hz");
         assert!(!inactive.partial);
-        assert!(inactive.line.is_empty());
+        assert_eq!(inactive.points.row_count(), 0);
         let invalid = plot(
             "Preamp: NaN dB\n\
              Filter: ON PK Fc 50 Hz Gain 3 dB Q 0\n\
              Filter: ON LP Fc 24000 Hz\n\
              GraphicEQ: inf 0; 60 -inf; 0 1",
-            640.0,
-            210.0,
         );
         assert!(invalid.partial);
-        assert!(invalid.line.is_empty());
         assert_eq!(invalid.points.row_count(), 0);
     }
 }

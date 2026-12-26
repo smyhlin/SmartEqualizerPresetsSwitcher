@@ -185,9 +185,15 @@ fn log_pages(mut text: &str) -> Vec<slint::SharedString> {
     while !text.is_empty() {
         let mut start = text.len();
         let mut lines = 0;
+        let mut boundary = None;
         for (i, ch) in text.char_indices().rev() {
+            if ch == '\n' && i + 1 < text.len() {
+                boundary = Some(i + 1);
+            }
             lines += usize::from(ch == '\n' || ch == '\r');
             if lines > 100 || text.len() - i > 4096 {
+                // Keep entries intact unless a line alone exceeds a page.
+                start = boundary.unwrap_or(start);
                 break;
             }
             start = i;

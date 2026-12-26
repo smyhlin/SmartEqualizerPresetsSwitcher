@@ -438,58 +438,48 @@ fn select_eq_sink(pactl: bool) -> bool {
         return true;
     }
 
-    let pulse_requested =
-        pactl && audio_command("pactl", &["set-default-sink", EQ_SINK_NAME]).is_some();
-    let native_available = wpctl && command_available("pw-dump");
-    append_log_line(
-        "INFO",
-        format!("EQ routing: pactl={pactl}, wpctl={wpctl}, native fallback={native_available}"),
-    );
-
-    // After a service restart both node publication and default changes are asynchronous.
+    // Prefer the native session manager. Some PipeWire Pulse bridges expose
+    // the default for reading but reject every set-default-sink request.
+    let mut native = wpctl && command_available("pw-dump");
     let mut requested_id = None;
+    let mut pulse_requested = None;
     for attempt in 0..=15 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        if eq_is_default(pactl, wpctl) {
-            return true;
-        }
-        if !native_available {
-            if !pulse_requested {
-                break;
+            if eq_is_default(pactl, wpctl) {
+                return true;
             }
-            continue;
         }
-        if requested_id.is_some() || (pulse_requested && attempt < 3) {
-            continue;
-        }
-        let Some(dump) = audio_command("pw-dump", &[]) else {
-            continue;
-        };
-        match eq_sink_id(&dump) {
-            Ok(Some(id)) => {
-                append_log_line(
-                    "INFO",
-                    format!("Selecting {EQ_SINK_NAME} via wpctl set-default {id}"),
-                );
-                if audio_command("wpctl", &["set-default", &id.to_string()]).is_none() {
-                    break;
-                }
-                requested_id = Some(id);
-            }
-            Ok(None) => {
-                if attempt == 15 {
+        // Wait for the graph to publish the node after a service restart.
+        if native && requested_id.is_none() {
+            match audio_command("pw-dump", &[]).map(|dump| eq_sink_id(&dump)) {
+                Some(Ok(Some(id))) => {
                     append_log_line(
-                        "WARN",
-                        format!("No Audio/Sink named {EQ_SINK_NAME} in pw-dump"),
+                        "INFO",
+                        format!("Selecting {EQ_SINK_NAME} via wpctl set-default {id}"),
                     );
+                    native = audio_command("wpctl", &["set-default", &id.to_string()]).is_some();
+                    if native {
+                        requested_id = Some(id);
+                    }
                 }
+                Some(Ok(None)) => {}
+                Some(Err(error)) => {
+                    append_log_line("WARN", format!("Invalid pw-dump output: {error}"));
+                    native = false;
+                }
+                None => native = false,
             }
-            Err(error) => {
-                append_log_line("WARN", format!("Invalid pw-dump output: {error}"));
-                break;
+        }
+        if pactl && pulse_requested.is_none() && (!native || attempt >= 5) {
+            if requested_id.is_some() && eq_is_default(pactl, wpctl) {
+                return true;
             }
+            pulse_requested =
+                Some(audio_command("pactl", &["set-default-sink", EQ_SINK_NAME]).is_some());
+        }
+        if !native && pulse_requested != Some(true) {
+            break;
         }
     }
     if eq_is_default(pactl, wpctl) {
@@ -508,7 +498,7 @@ fn select_eq_sink(pactl: bool) -> bool {
     }
     append_log_line(
         "WARN",
-        format!("Could not verify {EQ_SINK_NAME} as default: pactl accepted={pulse_requested}, wpctl accepted node={requested_id:?}"),
+        format!("Could not verify {EQ_SINK_NAME} as default: pactl accepted={pulse_requested:?}, wpctl accepted node={requested_id:?}"),
     );
     false
 }

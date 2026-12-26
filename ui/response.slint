@@ -1,24 +1,28 @@
 import { Studio } from "studio.slint";
 
 export struct ResponsePlot {
-    line: string,
+    limit: int,
     points: [float],
     summary: string,
     partial: bool,
 }
 
 export global Analysis {
-    pure callback plot(string, float, float) -> ResponsePlot;
+    pure callback plot(string) -> ResponsePlot;
+    pure callback trace(ResponsePlot, float, float, float, color) -> image;
 }
 
 export component ResponseChart inherits Rectangle {
     in property <string> content;
-    private property <ResponsePlot> curve: Analysis.plot(root.content, max(1, grid.width / 1px), max(1, grid.height / 1px));
+    private property <ResponsePlot> curve: Analysis.plot(root.content);
     private property <bool> available: curve.points.length > 0;
     private property <bool> inspecting: root.available && probe.has-hover;
-    private property <int> index: round(clamp(probe.mouse-x / max(1px, grid.width), 0, 1) * (curve.points.length - 1));
-    private property <float> ratio: index / max(1, curve.points.length - 1);
-    private property <float> gain: root.available ? curve.points[index] : 0;
+    private property <float> ratio: clamp(probe.mouse-x / max(1px, grid.width), 0, 1);
+    private property <float> sample: root.ratio * max(0, curve.points.length - 1);
+    private property <int> index: floor(root.sample);
+    private property <float> gain: !root.available ? 0 : curve.points[root.index]
+        + (curve.points[ceil(root.sample)] - curve.points[root.index]) * (root.sample - root.index);
+    private property <int> limit: max(12, curve.limit);
     private property <int> hz: round(20 * Math.pow(1000, root.ratio));
     background: Studio.inset;
     border-radius: 2px;
@@ -37,12 +41,12 @@ export component ResponseChart inherits Rectangle {
             vertical-alignment: center;
         }
         if root.width >= 645px: Text {
-            text: "EST.  /  48 kHz"; font-family: Studio.mono; font-size: 12px; color: Studio.muted;
+            text: "Estimate · 48 kHz"; font-size: 12px; color: Studio.muted;
             vertical-alignment: center;
         }
         Text {
             min-width: 0px; horizontal-stretch: 1;
-            text: root.inspecting ? "\{root.hz} Hz    " + (root.gain > 0 ? "+" : "") + "\{round(root.gain * 10) / 10} dB"
+            text: root.inspecting ? "\{root.hz} Hz · " + (round(root.gain * 10) > 0 ? "+" : "") + "\{round(root.gain * 10) / 10} dB"
                 : !root.available ? "" : root.curve.summary + (root.curve.partial ? "  ·  Filters only" : "");
             color: root.inspecting ? Studio.accent : Studio.muted;
             font-family: Studio.mono; font-size: 13px; font-weight: root.inspecting ? 700 : 500;
@@ -52,7 +56,7 @@ export component ResponseChart inherits Rectangle {
     grid := Rectangle {
         x: 42px; y: 40px;
         width: parent.width - 66px; height: max(1px, parent.height - 68px);
-        for db[i] in [12, 6, 0, -6, -12]: Rectangle {
+        for db[i] in [root.limit, root.limit / 2, 0, -root.limit / 2, -root.limit]: Rectangle {
             x: 0px; y: round(i * grid.height / 4 / 1px) * 1px;
             height: 1px; width: grid.width;
             background: db == 0 ? Studio.muted.with-alpha(0.5) : Studio.stroke.with-alpha(0.72);
@@ -79,18 +83,11 @@ export component ResponseChart inherits Rectangle {
                 horizontal-alignment: center; vertical-alignment: center;
             }
         }
-        if root.available: Path {
-            viewbox-width: grid.width / 1px; viewbox-height: grid.height / 1px;
-            commands: root.curve.line + " L\{grid.width / 1px} \{grid.height / 1px} L0 \{grid.height / 1px} Z";
-            fill: Studio.accent.with-alpha(0.065);
-        }
-        if root.available: Path {
-            // Slint insets a stroked viewbox by half its stroke on each edge.
-            x: -self.stroke-width / 2; y: -self.stroke-width / 2;
-            width: grid.width + self.stroke-width; height: grid.height + self.stroke-width;
-            viewbox-width: grid.width / 1px; viewbox-height: grid.height / 1px;
-            commands: root.curve.line;
-            stroke: Studio.accent; stroke-width: 2px;
+        if root.available: Image {
+            x: -1px; y: -1px;
+            width: grid.width + 2px; height: grid.height + 2px;
+            image-fit: fill;
+            source: Analysis.trace(root.curve, self.width / 1phx, self.height / 1phx, 2px / 1phx, Studio.accent);
         }
         if !root.available: Rectangle {
             x: 0px; y: 0px; background: Studio.inset.with-alpha(0.82);
@@ -103,7 +100,7 @@ export component ResponseChart inherits Rectangle {
             x: grid.width * root.ratio; y: 0px; height: grid.height; width: 1px;
             background: Studio.accent.with-alpha(0.65);
             Rectangle {
-                x: -5px; y: grid.height * (12 - clamp(root.gain, -12, 12)) / 24 - 5px;
+                x: -5px; y: grid.height * (0.5 - root.gain / (2 * root.limit)) - 5px;
                 width: 11px; height: 11px; border-radius: 6px;
                 background: Studio.accent; border-width: 2px; border-color: Studio.inset;
             }

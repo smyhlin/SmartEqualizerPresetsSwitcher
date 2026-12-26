@@ -29,8 +29,9 @@ pub(crate) fn bind(ui: &MainWindow, state: &State) {
         }
         .into(),
     );
-    ui.global::<Analysis>()
-        .on_plot(|text, width, height| response::plot(&text, width, height));
+    let analysis = ui.global::<Analysis>();
+    analysis.on_plot(|text| response::plot(&text));
+    analysis.on_trace(response::trace);
     library::bind(ui, state);
     discover::bind(ui, state);
     settings::bind(ui, state);
@@ -61,6 +62,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !desktop::claim_instance()? {
         return Ok(());
     }
+    logging::append_log_line(
+        "INFO",
+        concat!("Starting SmartEQ ", env!("CARGO_PKG_VERSION"), " desktop."),
+    );
     let state = State::new(state::AppState::initialize()?);
     desktop::run(state)?;
     Ok(())

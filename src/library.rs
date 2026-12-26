@@ -9,8 +9,20 @@ use crate::{
     Library, LibraryAction, LibraryGroup, LibraryPreset, LibraryRow, MainWindow, State,
 };
 
+// The software renderer positions wrapped text with signed 16-bit physical
+// coordinates. Keep oversized imports and pastes intact, outside TextEdit.
+fn fits_editor(text: &str) -> bool {
+    text.len() <= 16 * 1024
+        && text
+            .bytes()
+            .filter(|&b| b == b'\n' || b == b'\r')
+            .nth(300)
+            .is_none()
+}
+
 pub(crate) fn bind(ui: &MainWindow, state: &State) {
     let view = ui.global::<Library>();
+    view.on_fits_editor(|draft| fits_editor(&draft));
     let weak = ui.as_weak();
     view.on_search(move || {
         if let Some(ui) = weak.upgrade() {

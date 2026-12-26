@@ -21,6 +21,8 @@ export global Discover {
 
     in-out property <DiscoveryRow> selection;
     in-out property <int> variant;
+    in-out property <bool> parametric-unavailable;
+    in-out property <bool> graphic-unavailable;
     in-out property <int> generation;
     in-out property <bool> preview-loading;
     in-out property <bool> preview-error;
@@ -355,7 +357,7 @@ component Preview inherits Panel {
                     }
                 }
             }
-            if root.selected: Origin {
+            if root.selected && (Discover.preview-loading || Discover.preview-error || Discover.preview-origin == "Stale cache"): Origin {
                 busy: Discover.preview-loading;
                 failed: Discover.preview-error;
                 source: Discover.preview-origin;
@@ -368,8 +370,10 @@ component Preview inherits Panel {
         HorizontalLayout {
             height: 34px;
             spacing: 6px;
-            for label[index] in ["Auto", "ParametricEQ", "GraphicEQ"] : Button {
+            for label[index] in ["Auto", "Parametric", "Graphic"] : Button {
                 text: label;
+                enabled: index == 0 || (index == 1
+                    ? !Discover.parametric-unavailable : !Discover.graphic-unavailable);
                 horizontal-stretch: 1;
                 checked: Discover.variant == index;
                 clicked => {
@@ -380,16 +384,9 @@ component Preview inherits Panel {
                 }
             }
         }
-        Text {
-            text: Discover.variant == 0 ? "Auto tries ParametricEQ first, then GraphicEQ."
-                : Discover.variant == 1 ? "Request parametric filters only. Try Auto if unavailable."
-                : "Request a GraphicEQ curve for conversion or editing.";
-            color: Studio.muted;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
         if Discover.ready: Text {
-            text: Discover.summary;
+            text: Discover.summary + (Discover.parametric-unavailable ? "  ·  ParametricEQ unavailable"
+                : Discover.graphic-unavailable ? "  ·  GraphicEQ unavailable" : "");
             color: Studio.ink;
             wrap: word-wrap;
             font-size: 13px;

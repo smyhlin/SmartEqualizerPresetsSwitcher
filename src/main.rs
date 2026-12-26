@@ -61,7 +61,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("SmartEQPresetSwitcher: {info}");
-        app::log_process_error(format!("Unhandled panic: {info}"));
+        app::log_process_error(format!(
+            "SmartEQ {} unhandled panic: {info}",
+            env!("CARGO_PKG_VERSION")
+        ));
     }));
     let code = run().unwrap_or_else(|error| {
         eprintln!("SmartEQPresetSwitcher: {error}");

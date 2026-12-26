@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { LineEdit, ListView, TextEdit } from "std-widgets.slint";
 import { Studio, Button } from "studio.slint";
 import { ResponseChart } from "response.slint";
 
@@ -45,6 +45,7 @@ export global Library {
     callback run(LibraryAction);
     callback activate(string);
     callback edited();
+    pure callback fits-editor(string) -> bool;
     callback reorder(bool, string, int);
     callback move-to(string, string);
 }
@@ -386,6 +387,14 @@ component Shelf inherits Rectangle {
                     enabled: !Library.busy && root.current >= 0;
                     clicked => { root.edit(false); }
                 }
+                if !root.is-group && Library.destinations.length > 0: Button {
+                    text: "Move…"; min-width: 0px;
+                    horizontal-stretch: 1;
+                    quiet: true;
+                    enabled: !Library.busy && root.current >= 0;
+                    accessible-label: "Move preset to another group";
+                    clicked => { move-menu.show(); }
+                }
                 Button {
                     text: "Delete"; min-width: 0px;
                     horizontal-stretch: 1;
@@ -394,6 +403,38 @@ component Shelf inherits Rectangle {
                     enabled: !Library.busy && root.current >= 0;
                     clicked => { Library.run(root.is-group ? LibraryAction.delete-group : LibraryAction.delete-preset); }
                 }
+            }
+        }
+    }
+
+    move-menu := PopupWindow {
+        x: root.limit-popup-to-right-edge ? root.width - self.width - 8px : 8px;
+        y: root.height - self.height - 44px;
+        width: 270px;
+        height: min(290px, 90px + 36px * Library.destinations.length);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Studio.panel;
+            border-width: 1px; border-color: Studio.stroke; border-radius: 3px;
+            VerticalLayout {
+                padding: 12px; spacing: 6px;
+                Text {
+                    text: "Move “" + root.selection + "” to";
+                    color: Studio.ink; font-size: 14px; font-weight: 650; overflow: elide;
+                }
+                ListView {
+                    horizontal-scrollbar-policy: always-off;
+                    for group in Library.destinations: Button {
+                        width: parent.visible-width; height: 36px;
+                        text: group;
+                        enabled: !Library.busy;
+                        clicked => {
+                            Library.move-to(root.selection, group);
+                            move-menu.close();
+                        }
+                    }
+                }
+                Button { text: "Cancel"; quiet: true; clicked => { move-menu.close(); } }
             }
         }
     }
@@ -485,6 +526,7 @@ component Editor inherits Rectangle {
     private property <bool> compact: root.height < 550px;
     private property <bool> wav-row: root.attached || root.width < 600px;
     private property <bool> expand-text;
+    private property <bool> editable: Library.fits-editor(Library.draft);
     background: Studio.panel;
     border-color: Studio.stroke;
     border-width: 1px;
@@ -567,9 +609,9 @@ component Editor inherits Rectangle {
                     min-width: 86px; quiet: true;
                     clicked => { root.expand-text = !root.expand-text; }
                 }
-                Button {
+                if Library.dirty: Button {
                     text: "Revert"; min-width: 58px; quiet: true;
-                    enabled: root.ready && Library.dirty;
+                    enabled: root.ready;
                     clicked => { Library.run(LibraryAction.revert); }
                 }
                 Button {
@@ -578,7 +620,15 @@ component Editor inherits Rectangle {
                     clicked => { Library.run(LibraryAction.export-file); }
                 }
             }
-            TextEdit {
+            if !root.editable: Text {
+                vertical-stretch: 1;
+                min-width: 0px; wrap: word-wrap;
+                horizontal-alignment: center; vertical-alignment: center;
+                color: Studio.muted; font-size: 14px;
+                text: "This preset is too large for the editor. Export the full text to edit it externally."
+                    + (Library.dirty ? " Use Revert to return to the saved preset." : "");
+            }
+            if root.editable: TextEdit {
                 text <=> Library.draft;
                 read-only: Library.busy;
                 font-family: Studio.mono; font-size: 14px;
@@ -629,15 +679,15 @@ component Editor inherits Rectangle {
             HorizontalLayout {
                 height: 38px; spacing: 9px;
                 Text {
-                    text: Library.dirty ? "Unsaved edits" : root.width >= 600px ? "Ctrl + Enter to apply" : "";
+                    text: Library.dirty ? "Ctrl+S to save" : root.width >= 600px ? "Ctrl+Enter to apply" : "";
                     min-width: 0px; overflow: elide;
                     color: Library.dirty ? Studio.warning : Studio.muted;
                     font-size: 13px; font-weight: 550;
                     vertical-alignment: center; horizontal-stretch: 1;
                 }
-                Button {
+                if Library.dirty: Button {
                     text: "Save"; min-width: 76px;
-                    enabled: root.ready && Library.dirty;
+                    enabled: root.ready;
                     clicked => { Library.run(LibraryAction.save); }
                 }
                 Button {
@@ -655,7 +705,6 @@ component Editor inherits Rectangle {
 export component LibraryPane inherits Rectangle {
     private property <bool> stacked: root.width < Library.side-by-side;
     private property <length> gap: 7px;
-    private property <bool> can-move: Library.preset != "" && Library.destinations.length > 0;
     background: Studio.canvas;
     function release() {
         groups.finish-drag();
@@ -699,56 +748,6 @@ export component LibraryPane inherits Rectangle {
                 y: root.stacked ? shelves.height + root.gap : 0px;
                 width: parent.width - self.x;
                 height: parent.height - self.y;
-            }
-        }
-        if Library.catalog.length > 0: HorizontalLayout {
-            height: root.can-move ? 34px : 24px;
-            spacing: 8px;
-            if root.can-move: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.width < 640px ? "Move to" : "Move preset to";
-                    font-size: 13px; color: Studio.muted;
-                    vertical-alignment: center;
-                }
-                destination := ComboBox {
-                    width: clamp(root.width * 0.20, 150px, 310px);
-                    model: Library.destinations;
-                    accessible-label: "Destination group";
-                    enabled: !Library.busy;
-                }
-                Button {
-                    text: "Move";
-                    enabled: destination.enabled && destination.current-value != "";
-                    clicked => { Library.move-to(Library.preset, destination.current-value); }
-                }
-            }
-            Text {
-                text: !root.can-move ? "Drag rows to reorder" : root.width >= 1000px ? "or drag a preset onto a group" : "";
-                color: Studio.muted; font-size: 12px;
-                horizontal-stretch: 1; min-width: 0px; overflow: elide;
-                vertical-alignment: center;
-            }
-            for hint in [
-                { keys: "Alt + ↑ / ↓", action: "Reorder", show: true },
-                { keys: "F2", action: "Rename", show: !root.can-move || root.width >= 740px },
-                { keys: "Enter", action: "Apply", show: Library.preset-index >= 0 && (!root.can-move || root.width >= 640px) }
-            ]: HorizontalLayout {
-                spacing: 6px;
-                if hint.show: Rectangle {
-                    width: shortcut.preferred-width + 12px;
-                    height: 22px;
-                    background: Studio.panel;
-                    border-color: Studio.stroke; border-width: 1px; border-radius: 2px;
-                    shortcut := Text {
-                        text: hint.keys; font-size: 11px; font-weight: 600; color: Studio.ink;
-                        horizontal-alignment: center; vertical-alignment: center;
-                    }
-                }
-                if hint.show: Text {
-                    text: hint.action; font-size: 12px; color: Studio.muted;
-                    vertical-alignment: center;
-                }
             }
         }
     }

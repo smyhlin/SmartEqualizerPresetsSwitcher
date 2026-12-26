@@ -69,8 +69,9 @@ impl AutoEqPresetVariant {
     }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum AutoEqPresetKind {
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoEqPresetKind {
     Parametric,
     Graphic,
 }
@@ -128,6 +129,7 @@ pub enum AutoEqProgressPhase {
     FetchVersion,
     DownloadArchive,
     ExtractPreset,
+    VariantUnavailable(AutoEqPresetKind),
     CacheHit,
     Done,
     Error,
@@ -354,117 +356,111 @@ fn load_variant(
     }
 
     let archive_resolution = ensure_archive_current(progress, name, source)?;
+    let origin = Some(archive_resolution.source.progress_source());
+    emit_preset_progress(
+        progress,
+        name,
+        source,
+        AutoEqProgressPhase::ExtractPreset,
+        "Looking for presets in the AutoEQ package.",
+        origin,
+    );
 
-    for kind in variant.preferred_order() {
+    let decoder = GzDecoder::new(File::open(&archive_resolution.path)?);
+    let order = variant.preferred_order();
+    let found = extract_preset_from_archive(&mut Archive::new(decoder), name, source, order)?;
+
+    // Only a completed search proves absence. I/O and decoding errors propagate above.
+    for &kind in order {
+        if found
+            .as_ref()
+            .is_some_and(|(selected, _)| *selected == kind)
+        {
+            break;
+        }
         emit_preset_progress(
             progress,
             name,
             source,
-            AutoEqProgressPhase::ExtractPreset,
-            format!(
-                "Extracting {} preset from the package archive.",
-                kind.label()
-            )
-            .as_str(),
-            Some(archive_resolution.source.progress_source()),
+            AutoEqProgressPhase::VariantUnavailable(kind),
+            &format!("{} is unavailable for this entry.", kind.label()),
+            origin,
         );
-
-        match extract_preset_from_archive(&archive_resolution.path, name, source, *kind) {
-            Ok(content) => {
-                let extracted_cache_path =
-                    extracted_preset_cache_path(name, source, kind.cache_key())?;
-                write_text_atomically(&extracted_cache_path, &content)?;
-
-                emit_preset_progress(
-                    progress,
-                    name,
-                    source,
-                    AutoEqProgressPhase::Done,
-                    kind.ready_message(archive_resolution.source),
-                    Some(archive_resolution.source.progress_source()),
-                );
-                return Ok(content);
-            }
-            Err(error) => {
-                append_log_line(
-                    "INFO",
-                    format!(
-                        "{} preset was not available for '{} / {}': {}",
-                        kind.label(),
-                        name,
-                        source,
-                        error
-                    ),
-                );
-            }
-        }
     }
 
-    let message = match variant {
-        AutoEqPresetVariant::Auto => {
-            "No compatible AutoEQ preset variant was found. Tried ParametricEQ first, then GraphicEQ fallback."
-        }
-        AutoEqPresetVariant::Parametric => {
-            "ParametricEQ preset not found for this AutoEQ entry."
-        }
-        AutoEqPresetVariant::Graphic => "GraphicEQ preset not found for this AutoEQ entry.",
+    let Some((kind, content)) = found else {
+        let message = match variant {
+            AutoEqPresetVariant::Auto => "No compatible AutoEQ preset was found for this entry.",
+            AutoEqPresetVariant::Parametric => {
+                "ParametricEQ is unavailable for this entry. Try Auto."
+            }
+            AutoEqPresetVariant::Graphic => "GraphicEQ is unavailable for this entry. Try Auto.",
+        };
+        return Err(AppError::Message(message.into()));
     };
-    Err(AppError::Message(message.to_string()))
+
+    let extracted_cache_path = extracted_preset_cache_path(name, source, kind.cache_key())?;
+    write_text_atomically(&extracted_cache_path, &content)?;
+    emit_preset_progress(
+        progress,
+        name,
+        source,
+        AutoEqProgressPhase::Done,
+        kind.ready_message(archive_resolution.source),
+        origin,
+    );
+    Ok(content)
 }
 
 fn extract_preset_from_archive(
-    archive_path: &Path,
+    archive: &mut Archive<impl Read>,
     name: &str,
     source: &str,
-    kind: AutoEqPresetKind,
-) -> Result<String, AppError> {
-    let archive_file = File::open(archive_path)?;
-    let decoder = GzDecoder::new(archive_file);
-    let mut archive = Archive::new(decoder);
+    order: &[AutoEqPresetKind],
+) -> Result<Option<(AutoEqPresetKind, String)>, AppError> {
+    let base = format!("{}/", normalize_archive_path(&Path::new(name).join(source)));
+    let export_base = format!("export/{base}");
+    let mut best = None;
+    let mut content = Vec::new();
 
-    let base = normalize_archive_path(Path::new(name).join(source).as_path());
-    let export_base = normalize_archive_path(Path::new("export").join(name).join(source).as_path());
-    let exact_candidates = archive_exact_candidates(name, source, kind);
-
-    let mut loose_match: Option<String> = None;
-
-    for entry in archive.entries()? {
+    // Scan the compressed package once. Format preference outranks filename specificity.
+    'entries: for entry in archive.entries()? {
         let mut entry = entry?;
-        let entry_path = entry.path()?;
-        let normalized_path = normalize_archive_path(entry_path.as_ref());
+        let path = normalize_archive_path(entry.path()?.as_ref());
+        let Some(relative) = path
+            .strip_prefix(&base)
+            .or_else(|| path.strip_prefix(&export_base))
+        else {
+            continue;
+        };
 
-        if exact_candidates
-            .iter()
-            .any(|candidate| candidate == &normalized_path)
-        {
-            let mut content = String::new();
-            entry.read_to_string(&mut content)?;
-            return Ok(content);
-        }
-
-        if loose_match.is_none()
-            && archive_entry_matches_variant(
-                normalized_path.as_str(),
-                base.as_str(),
-                export_base.as_str(),
-                kind,
-            )
-        {
-            let mut content = String::new();
-            entry.read_to_string(&mut content)?;
-            loose_match = Some(content);
+        for (preference, &kind) in order.iter().enumerate() {
+            let exact = archive_exact_name(relative, kind);
+            let rank = (preference, !exact);
+            if best.is_some_and(|previous| previous <= rank)
+                || (!exact && !archive_loose_match(relative, kind))
+            {
+                continue;
+            }
+            content.clear();
+            entry.read_to_end(&mut content)?;
+            best = Some(rank);
+            if preference == 0 && exact {
+                break 'entries;
+            }
+            break;
         }
     }
 
-    loose_match.ok_or_else(|| {
-        AppError::Message(format!(
-            "{} preset file was not found in AutoEQ package.",
-            kind.label()
-        ))
-    })
+    let Some((preference, _)) = best else {
+        return Ok(None);
+    };
+    let content = String::from_utf8(content)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok(Some((order[preference], content)))
 }
 
-fn archive_exact_candidates(name: &str, source: &str, kind: AutoEqPresetKind) -> Vec<String> {
+fn archive_exact_name(relative: &str, kind: AutoEqPresetKind) -> bool {
     let names: &[&str] = match kind {
         AutoEqPresetKind::Graphic => &[
             "graphic.txt",
@@ -484,42 +480,18 @@ fn archive_exact_candidates(name: &str, source: &str, kind: AutoEqPresetKind) ->
             "EqualizerAPO.txt",
         ],
     };
-
-    names
-        .iter()
-        .flat_map(|file_name| {
-            [
-                normalize_archive_path(Path::new(name).join(source).join(file_name).as_path()),
-                normalize_archive_path(
-                    Path::new("export")
-                        .join(name)
-                        .join(source)
-                        .join(file_name)
-                        .as_path(),
-                ),
-            ]
-        })
-        .collect()
+    names.contains(&relative)
 }
 
-fn archive_entry_matches_variant(
-    normalized_path: &str,
-    base: &str,
-    export_base: &str,
-    kind: AutoEqPresetKind,
-) -> bool {
-    let is_in_entry_dir = normalized_path.starts_with(&format!("{base}/"))
-        || normalized_path.starts_with(&format!("{export_base}/"));
-    if !is_in_entry_dir || !normalized_path.to_ascii_lowercase().ends_with(".txt") {
-        return false;
-    }
-
-    let file_name = normalized_path
+fn archive_loose_match(relative: &str, kind: AutoEqPresetKind) -> bool {
+    let file_name = relative
         .rsplit('/')
         .next()
-        .unwrap_or(normalized_path)
+        .unwrap_or(relative)
         .to_ascii_lowercase();
-
+    if !file_name.ends_with(".txt") {
+        return false;
+    }
     match kind {
         AutoEqPresetKind::Graphic => file_name.contains("graphic"),
         AutoEqPresetKind::Parametric => {

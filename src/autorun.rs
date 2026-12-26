@@ -19,15 +19,54 @@ use std::{
 
 use crate::state::{AppError, AppState};
 #[cfg(target_os = "linux")]
-use crate::{logging::append_log_line, state::write_text_file_atomically};
+use crate::{
+    desktop::{APP_ID, ICON_NAME},
+    logging::append_log_line,
+    state::write_text_file_atomically,
+};
 
 #[cfg(target_os = "linux")]
-fn quote_exec_path(path: &Path) -> String {
-    let escaped = path
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    format!("\"{escaped}\"")
+fn startup_executable() -> Result<PathBuf, AppError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| AppError::Message(format!("Failed to resolve current executable: {e}")))?;
+    // An AppImage's mounted executable disappears on exit. Ignore variables
+    // inherited from another AppImage that merely launched the native app.
+    if let (Some(dir), Some(image)) = (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE")) {
+        let dir = Path::new(&dir);
+        if dir.is_absolute() && exe.starts_with(dir) && Path::new(&image).is_absolute() {
+            return Ok(image.into());
+        }
+    }
+    Ok(exe)
+}
+
+#[cfg(target_os = "linux")]
+fn startup_commands(path: &Path) -> Result<(String, String), AppError> {
+    let path = path
+        .to_str()
+        .filter(|path| !path.contains(['\r', '\n']))
+        .ok_or_else(|| AppError::Message("Invalid executable path for autorun.".into()))?;
+    let mut desktop = String::with_capacity(path.len());
+    let mut service = String::with_capacity(path.len());
+    for ch in path.chars() {
+        // Desktop entries unescape backslashes before interpreting Exec quotes.
+        match ch {
+            '\\' => desktop.push_str(r"\\\\"),
+            '"' | '$' | '`' => {
+                desktop.push_str(r"\\");
+                desktop.push(ch);
+            }
+            '%' => desktop.push_str("%%"),
+            _ => desktop.push(ch),
+        }
+        match ch {
+            '\\' | '"' => service.push('\\'),
+            '$' | '%' => service.push(ch),
+            _ => {}
+        }
+        service.push(ch);
+    }
+    Ok((desktop, service))
 }
 
 /// Returns true if autorun is currently enabled for this user.
@@ -108,14 +147,12 @@ pub fn enable() -> Result<(), AppError> {
     }
     #[cfg(target_os = "linux")]
     {
-        let exe = std::env::current_exe()
-            .map_err(|e| AppError::Message(format!("Failed to resolve current executable: {e}")))?;
-        let quoted_exe = quote_exec_path(&exe);
+        let (desktop_exe, service_exe) = startup_commands(&startup_executable()?)?;
         let content = format!(
-            "[Desktop Entry]\nType=Application\nName=SmartEQPresetSwitcher\nComment=Start SmartEQPresetSwitcher at login\nExec={quoted_exe} --tray\nHidden=false\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
+            "[Desktop Entry]\nType=Application\nName=SmartEQPresetSwitcher\nComment=Start SmartEQPresetSwitcher at login\nExec=\"{desktop_exe}\" --tray\nIcon={ICON_NAME}\nStartupWMClass={APP_ID}\nHidden=false\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
         );
         let service_content = format!(
-            "[Unit]\nDescription=SmartEQPresetSwitcher Boot Sync\n\n[Service]\nExecStart={quoted_exe} --boot-sync\nRestart=no\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=SmartEQPresetSwitcher Boot Sync\n\n[Service]\nExecStart=\"{service_exe}\" --boot-sync\nRestart=no\n\n[Install]\nWantedBy=default.target\n"
         );
         write_text_file_atomically(&service_path()?, &service_content)?;
         if user_manager_online() {

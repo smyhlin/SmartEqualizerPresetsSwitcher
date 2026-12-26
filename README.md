@@ -13,7 +13,9 @@ Manage equalizer presets on Windows and Linux with a native Rust and Slint deskt
 3. Select the preset and choose **Apply**. Selecting a row to edit it is different from activating it.
 4. Open **Settings → Audio backend** to check the output paths and finish setup for your platform. You can also start with the local library and set up audio later.
 
-Search and reorder groups and presets, move presets between groups, edit their text, attach convolution WAV files and export individual presets. **Settings → Startup & backup** controls sign-in startup and saves or restores the library as JSON. Restoring replaces the current library and settings, including the config path. Save a backup before restoring another one.
+Drag a preset onto another group or choose **Move…** below the preset list. **About** lists keyboard shortcuts. Save and Revert appear when the text changes. If a preset is too large for the editor, **Export…** saves the full text for external editing.
+
+**Settings → Startup & backup** controls sign-in startup and saves or restores the library as JSON. Restoring replaces the current library and settings, including the config path. Save a backup before restoring another one.
 
 The editor and AutoEQ preview show an estimated frequency response. Move the pointer over the graph to inspect frequency and gain. Editing the preset updates the preview without applying it. **Filters only** means the estimate omits directives such as channel routing or convolution. The graph is not a measurement of your playback device. Choose **Hide graph** for more editing space.
 
@@ -29,9 +31,9 @@ Use **Settings → Audio backend** to install or reinstall Equalizer APO and ope
 
 ### Linux x64
 
-For system EQ, use PipeWire with its filter-chain module, WirePlumber and the PulseAudio bridge. **Apply** can restart user audio services and move streams to the **SmartEQPresetSwitcher EQ** sink, briefly interrupting playback. **Export ready** means files exist, not that audio is routed through them. Check your desktop sound settings and the [Linux setup and troubleshooting guide](docs/TUI_AND_LINUX.md#pipewire-setup).
+For system EQ, use PipeWire with its filter-chain module, WirePlumber and the PulseAudio bridge. **Apply** can restart user audio services and move streams to the **SmartEQPresetSwitcher EQ** sink, briefly interrupting playback. SmartEQ prefers WirePlumber for default output selection. An export alone does not mean audio is routed through it. Check your desktop sound settings and the [Linux setup and troubleshooting guide](docs/TUI_AND_LINUX.md#pipewire-setup).
 
-**Disable EQ** on Linux is a soft bypass. It clears the active selection and supplies a flat `Preamp: -0.1 dB` preset without removing the PipeWire configuration or disconnecting streams. Apply a preset to enable EQ again. Linux does not run Equalizer APO or emulate every APO directive.
+**Bypass EQ** on Linux is a soft bypass. It clears the active selection and supplies a flat `Preamp: -0.1 dB` preset without removing the PipeWire configuration or disconnecting streams. Apply a preset to enable EQ again. Linux does not run Equalizer APO or emulate every APO directive.
 
 ## Desktop and terminal
 

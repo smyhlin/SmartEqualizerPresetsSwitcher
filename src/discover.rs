@@ -4,7 +4,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel, Weak};
 
 use crate::{
     autoeq::{
-        self, AutoEqIndexEntry, AutoEqPresetVariant, AutoEqProgressPayload, AutoEqProgressSource,
+        self, AutoEqIndexEntry, AutoEqPresetKind, AutoEqPresetVariant, AutoEqProgressPayload,
+        AutoEqProgressPhase, AutoEqProgressSource,
     },
     library,
     state::{extract_convolution_path, sanitize_import_name, AppError},
@@ -67,6 +68,21 @@ fn progress(weak: &Weak<MainWindow>, generation: Option<i32>, event: AutoEqProgr
         };
         if let Some(generation) = generation {
             if view.get_generation() == generation && view.get_preview_loading() {
+                match event.phase {
+                    AutoEqProgressPhase::VariantUnavailable(kind) => {
+                        match kind {
+                            AutoEqPresetKind::Parametric => view.set_parametric_unavailable(true),
+                            AutoEqPresetKind::Graphic => view.set_graphic_unavailable(true),
+                        }
+                        // Don't flash an error-like message before a successful Auto fallback.
+                        return;
+                    }
+                    AutoEqProgressPhase::DownloadArchive => {
+                        view.set_parametric_unavailable(false);
+                        view.set_graphic_unavailable(false);
+                    }
+                    _ => {}
+                }
                 view.set_preview_message(event.message.into());
                 view.set_preview_origin(origin.into());
             }
@@ -164,6 +180,14 @@ fn load_index(ui: &MainWindow, force: bool) {
 fn request_preview(ui: &MainWindow, row: DiscoveryRow) {
     let view = ui.global::<Discover>();
     view.set_generation(view.get_generation().wrapping_add(1));
+    // Keep a known absence when switching to the other format on the same entry.
+    let changed = row != view.get_selection();
+    if changed || view.get_variant() != 2 {
+        view.set_parametric_unavailable(false);
+    }
+    if changed || view.get_variant() != 1 {
+        view.set_graphic_unavailable(false);
+    }
     view.set_selection(row);
     view.set_content(SharedString::default());
     view.set_summary(SharedString::default());

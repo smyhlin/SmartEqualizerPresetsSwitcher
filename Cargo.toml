@@ -1,6 +1,6 @@
 [package]
 name = "smart_eq_preset_switcher"
-version = "0.4.1"
+version = "0.4.2"
 description = "Cross-platform EQ preset switcher with Windows Equalizer APO and Linux PipeWire export support."
 authors = ["myhli"]
 license = "MIT"
@@ -34,6 +34,7 @@ slint = { version = "~1.15.1", default-features = false, features = ["std", "com
 tar = "0.4.44"
 tempfile = "3"
 thiserror = "2.0.18"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 webbrowser = "1.0.6"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]

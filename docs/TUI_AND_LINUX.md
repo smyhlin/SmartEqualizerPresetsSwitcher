@@ -65,7 +65,7 @@ Linux support exports compatible preset syntax, not a complete Equalizer APO imp
 3. In **Library**, select the preset and choose **Apply**. Use **Refresh exports** in Settings to regenerate files without requesting a service restart. Use the setup or restart action to load the filter chain.
 4. Check the **SmartEQPresetSwitcher EQ** output in your desktop sound settings. If a player continues using hardware directly, choose the EQ output for that stream as well.
 
-**Apply and setup can briefly interrupt all playback.** When a preset generates a filter chain, both the desktop app and `--tui apply` request a reload of user audio services and use `pactl`, when available, to select the EQ sink and move streams. A raw export alone (for example, a preset containing only `Preamp: -4 dB`) needs no audio service. Explicit setup requires a compatible active preset and reports errors if the reload or automatic routing fails. A successful export does not guarantee a service restart, a working filter or correct routing. The equivalent service reload on a systemd desktop is:
+**Apply and setup can briefly interrupt all playback.** When a preset generates a filter chain, both the desktop app and `--tui apply` request a reload of user audio services. SmartEQ first tries WirePlumber (`wpctl` and `pw-dump`) to select the EQ sink. It uses `pactl` as a fallback and for moving existing Pulse streams. A raw export alone (for example, a preset containing only `Preamp: -4 dB`) needs no audio service. Explicit setup requires a compatible active preset and reports errors if the reload or automatic routing fails. A successful export does not guarantee a service restart, a working filter or correct routing. The equivalent service reload on a systemd desktop is:
 
 ```bash
 systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service
@@ -83,7 +83,7 @@ Paths below are relative to the user config directory. Edit the library preset, 
 | `SmartEQPresetSwitcher/linux-eq/active-parametric-eq.txt` | Parametric input read by the PipeWire filter. |
 | `pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf` | Filter-chain definition for the virtual sink `smart-eq-preset-switcher.eq`. |
 
-**Preset exported only** means the raw export exists without a filter-chain snippet. A generated PipeWire configuration is separate from the system's default output. If `pactl` reports `Failure: Not supported`, SmartEQ can use WirePlumber's `wpctl` with the PipeWire node ID. Check the default and existing streams separately.
+**Preset exported only** means the raw export exists without a filter-chain snippet. A generated PipeWire configuration is separate from the system's default output. If `pactl` reports `Failure: Not supported`, check that `wpctl` and `pw-dump` are installed and the WirePlumber session is running. Check the default and existing streams separately.
 
 ### Disable EQ safely
 

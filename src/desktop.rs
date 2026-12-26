@@ -15,6 +15,12 @@ use std::{
 
 const TITLE: &str = "SmartEQPresetSwitcher";
 
+// Match the desktop file and hicolor assets installed by scripts/build-linux.sh.
+#[cfg(target_os = "linux")]
+pub(crate) const APP_ID: &str = "com.myhli.smarteqpresetswitcher";
+#[cfg(target_os = "linux")]
+pub(crate) const ICON_NAME: &str = "com.myhli.smarteqpresetswitcher.studio";
+
 struct Desktop {
     ui: slint::Weak<MainWindow>,
     tray: RefCell<Option<Box<dyn Tray>>>,
@@ -105,8 +111,6 @@ pub(crate) fn run(state: State) -> Result<(), Box<dyn Error>> {
             wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
         };
 
-        // Match the desktop file and icon installed by scripts/build-linux.sh.
-        const APP_ID: &str = "com.myhli.smarteqpresetswitcher";
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_window_attributes_hook(|attributes| {
@@ -504,6 +508,7 @@ mod native {
     }
 
     struct Notifier {
+        icon_name: &'static str,
         icon: ksni::Icon,
         entries: Vec<Entry>,
         autorun: Option<bool>,
@@ -519,10 +524,13 @@ mod native {
 
     impl ksni::Tray for Notifier {
         fn id(&self) -> String {
-            env!("CARGO_PKG_NAME").into()
+            APP_ID.into()
         }
         fn title(&self) -> String {
             TITLE.into()
+        }
+        fn icon_name(&self) -> String {
+            self.icon_name.into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             vec![self.icon.clone()]
@@ -601,7 +609,13 @@ mod native {
         for pixel in data.chunks_exact_mut(4) {
             pixel.rotate_right(1); // RGBA to SNI's network-order ARGB
         }
+        // Some hosts ignore IconPixmap if given an unresolvable IconName.
+        // Standalone AppImages and source builds need the embedded pixels.
+        let installed = std::path::Path::new("/usr/share/icons/hicolor/512x512/apps")
+            .join(format!("{ICON_NAME}.png"))
+            .is_file();
         let notifier = Notifier {
+            icon_name: if installed { ICON_NAME } else { "" },
             icon: ksni::Icon {
                 width: width as i32,
                 height: height as i32,

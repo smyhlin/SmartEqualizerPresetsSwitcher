@@ -382,7 +382,12 @@ component About inherits Rectangle {
             font-size: 16px;
             color: Studio.ink;
         }
-        Note { text: "Windows uses Equalizer APO. Linux exports compatible presets for PipeWire and manual EQ tools."; }
+        VerticalLayout {
+            spacing: 6px;
+            Label { text: "LIBRARY SHORTCUTS"; }
+            Note { text: "Enter applies a preset. F2 renames the selection. Alt+↑ or Alt+↓ reorders it."; }
+            Note { text: "Ctrl+S saves edits. Ctrl+Enter saves and applies them. Drag a preset onto a group to move it."; }
+        }
         Divider {}
         VerticalLayout {
             spacing: 8px;
