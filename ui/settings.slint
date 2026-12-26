@@ -1,0 +1,460 @@
+import { LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Studio, Button } from "studio.slint";
+
+export global Settings {
+    in-out property <bool> busy;
+    in-out property <bool> loading;
+    in-out property <bool> pending;
+    in-out property <bool> initialized;
+    in-out property <bool> welcome;
+    in-out property <bool> protected-path;
+    in-out property <bool> can-apply;
+    in-out property <bool> bypassed;
+    in-out property <bool> autorun;
+    in-out property <bool> autorun-known;
+    in-out property <string> version;
+    in-out property <string> platform;
+    in-out property <string> heading: "Checking audio backend…";
+    in-out property <string> detail;
+    in-out property <string> selection;
+    in-out property <string> config;
+    in-out property <string> managed;
+    in-out property <string> installed;
+    in-out property <string> export-path;
+    in-out property <string> parametric;
+    in-out property <string> snippet;
+    in-out property <string> setup-label;
+    in-out property <string> detection;
+    in-out property <string> install-command;
+    in-out property <string> restart-command;
+    in-out property <string> hint;
+    in-out property <string> log-path;
+    in-out property <string> logs;
+    in-out property <string> message;
+    callback run(string, string);
+}
+
+component Action inherits Button {
+    in property <string> operation;
+    in property <string> argument;
+    in property <bool> available: true;
+    enabled: available && !Settings.busy;
+    clicked => { Settings.run(root.operation, root.argument); }
+}
+
+component Note inherits Text {
+    color: Studio.muted;
+    font-size: 14px;
+    wrap: word-wrap;
+    horizontal-stretch: 1;
+}
+
+component Heading inherits Note {
+    color: Studio.ink;
+    font-size: 19px;
+    font-weight: 650;
+}
+
+component Label inherits Note {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Studio.stroke;
+}
+
+component Panel inherits Rectangle {
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    background: Studio.panel;
+    border-color: Studio.stroke;
+    border-width: 1px;
+    border-radius: 3px;
+    VerticalLayout {
+        alignment: start;
+        padding: 21px;
+        spacing: 15px;
+        @children
+    }
+}
+
+// Keep the whole value visible and selectable, even without spaces in the path.
+component Value inherits TextInput {
+    min-width: 0px;
+    horizontal-stretch: 1;
+    font-size: 14px;
+    read-only: true;
+    single-line: false;
+    wrap: char-wrap;
+    accessible-role: text-input;
+    accessible-value: self.text;
+    accessible-read-only: true;
+    color: self.has-focus ? Studio.accent : Studio.muted;
+    selection-background-color: Studio.accent;
+    selection-foreground-color: Studio.on-accent;
+}
+
+component Readout inherits ScrollView {
+    in property <string> value;
+    in property <string> caption;
+    in property <color> ink: Studio.muted;
+    in property <length> gutter;
+    horizontal-scrollbar-policy: always-off;
+    viewport-width: self.visible-width;
+    height: min(78px, content.preferred-height);
+    content := VerticalLayout {
+        padding-left: root.gutter;
+        padding-right: max(root.gutter, 14px);
+        Value { text: root.value; accessible-label: root.caption; color: self.has-focus ? Studio.accent : root.ink; }
+    }
+}
+
+component Location inherits HorizontalLayout {
+    in property <string> caption;
+    in property <string> value;
+    spacing: 12px;
+    VerticalLayout {
+        spacing: 4px;
+        horizontal-stretch: 1;
+        Note { text: root.caption; color: Studio.ink; font-weight: 600; }
+        if root.value != "": Value { text: root.value; accessible-label: root.caption; }
+        if root.value == "": Note { text: "Not set"; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Action { text: "Show"; operation: "show"; argument: root.value; available: root.value != ""; }
+    }
+}
+
+component AudioSetup inherits Panel {
+    Label { text: "SYSTEM EQ"; color: Studio.accent; }
+    VerticalLayout {
+        spacing: 7px;
+        Heading { text: Settings.heading; }
+        if Settings.detail != "": Note { text: Settings.detail; }
+    }
+    if Settings.selection != "": Note {
+        text: Settings.selection;
+        color: Studio.ink;
+        font-weight: 600;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Action { text: Settings.loading ? "Checking…" : "Refresh"; operation: "refresh"; available: !Settings.loading; }
+        if Settings.platform == "windows" || Settings.platform == "linux": Action {
+            text: Settings.bypassed ? "Bypassed" : "Disable EQ";
+            operation: "disable";
+            available: !Settings.bypassed && !Settings.loading;
+            quiet: true;
+        }
+    }
+    if Settings.platform == "windows": VerticalLayout {
+        spacing: 14px;
+        Divider {}
+        Heading { text: "Playback device"; }
+        Note {
+            text: Settings.installed == ""
+                ? "No APO ConfigPath detected. Install Equalizer APO, then choose your playback device in Device Selector."
+                : "Choose your playback device in Device Selector. A matching ConfigPath alone doesn’t verify audio processing.";
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Action { text: Settings.installed == "" ? "Install APO…" : "Reinstall APO…"; operation: "install"; primary: Settings.installed == ""; }
+            Action { text: "Device Selector"; operation: "selector"; primary: Settings.installed != ""; }
+        }
+    }
+    if Settings.platform == "linux": VerticalLayout {
+        spacing: 14px;
+        Divider {}
+        Heading { text: Settings.detection; }
+        Note { text: Settings.hint; }
+        Note { text: "Exports don’t verify audio routing. Disabling EQ keeps the PipeWire graph and uses a flat −0.1 dB preset. Apply a preset to re-enable EQ."; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Action { text: Settings.setup-label + "…"; operation: "setup"; available: Settings.can-apply && !Settings.loading; primary: true; }
+            Action { text: "Refresh exports"; operation: "export"; available: Settings.can-apply && !Settings.loading; }
+        }
+    }
+}
+
+component AudioFiles inherits Panel {
+    Label { text: "CONFIGURATION"; color: Studio.accent; }
+    Location { caption: "Config folder"; value: Settings.config; }
+    HorizontalLayout {
+        alignment: start;
+        Action { text: "Choose config folder…"; operation: "choose"; argument: Settings.config; }
+    }
+    if Settings.platform == "windows": VerticalLayout {
+        spacing: 14px;
+        Divider {}
+        if Settings.installed != "": Location { caption: "APO ConfigPath"; value: Settings.installed; }
+        Location { caption: "Managed folder"; value: Settings.managed; }
+        Note {
+            text: Settings.protected-path
+                ? "The current folder isn’t writable. Use the managed folder so SmartEQ can save active configurations."
+                : "Use the managed folder or repair APO’s ConfigPath to point to your chosen config folder.";
+            color: Settings.protected-path ? Studio.warning : Studio.muted;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Action { text: "Use managed folder…"; operation: "path"; argument: Settings.managed; available: Settings.managed != ""; primary: Settings.protected-path; }
+            Action { text: "Repair ConfigPath…"; operation: "path"; argument: Settings.config; available: Settings.config != "" && !Settings.protected-path; }
+        }
+        if Settings.welcome && Settings.protected-path: HorizontalLayout {
+            alignment: start;
+            Action { text: "Keep current path"; operation: "local"; quiet: true; }
+        }
+    }
+    if Settings.platform == "linux": VerticalLayout {
+        spacing: 14px;
+        Divider {}
+        Location { caption: "Active export"; value: Settings.export-path; }
+        Location { caption: "Parametric EQ"; value: Settings.parametric; }
+        Location { caption: "PipeWire config"; value: Settings.snippet; }
+        Divider {}
+        Label { text: "MANUAL COMMANDS"; }
+        VerticalLayout {
+            spacing: 5px;
+            Note { text: "Install dependencies"; color: Studio.ink; }
+            LineEdit { read-only: true; text: Settings.install-command; min-width: 0px; accessible-label: "Install dependencies"; }
+        }
+        VerticalLayout {
+            spacing: 5px;
+            Note { text: "Restart user audio services"; color: Studio.ink; }
+            LineEdit { read-only: true; text: Settings.restart-command; min-width: 0px; accessible-label: "Restart user audio services"; }
+        }
+    }
+}
+
+component Backend inherits VerticalLayout {
+    in property <bool> compact;
+    spacing: 16px;
+    if Settings.welcome: Rectangle {
+        background: Studio.tint;
+        border-radius: 2px;
+        HorizontalLayout {
+            padding: 14px;
+            spacing: 14px;
+            Note { text: "Set up system EQ now, or start with your local library and return later."; color: Studio.ink; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                Action { text: "Continue with library"; operation: "local"; }
+            }
+        }
+    }
+    if !root.compact: HorizontalLayout {
+        spacing: 16px;
+        AudioSetup {}
+        AudioFiles {}
+    }
+    if root.compact: AudioSetup {}
+    if root.compact: AudioFiles {}
+}
+
+component Preferences inherits Panel {
+    Label { text: "STARTUP"; color: Studio.accent; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 10px;
+        Heading { text: "Start at sign-in"; vertical-alignment: center; }
+        Rectangle {
+            background: Settings.autorun-known && Settings.autorun ? Studio.tint : Studio.raised;
+            border-radius: 2px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                Text {
+                    text: !Settings.autorun-known ? "Unknown" : Settings.autorun ? "On" : "Off";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Settings.autorun-known && Settings.autorun ? Studio.accent : Studio.ink;
+                }
+            }
+        }
+    }
+    Note { text: "Launch SmartEQ in the system tray when you sign in."; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Action { text: Settings.autorun ? "Turn off" : "Turn on"; operation: "autorun"; available: Settings.autorun-known && !Settings.loading; }
+        Action { text: Settings.loading ? "Checking…" : "Refresh"; operation: "refresh"; available: !Settings.loading; quiet: true; }
+    }
+    Divider {}
+    Label { text: "LIBRARY BACKUP"; color: Studio.accent; }
+    HorizontalLayout {
+        spacing: 18px;
+        VerticalLayout {
+            spacing: 6px;
+            Heading { text: "Save a copy"; }
+            Note { text: "Export your groups, presets and settings to a JSON file."; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Action { text: "Save backup…"; operation: "backup"; primary: true; }
+        }
+    }
+    Divider {}
+    HorizontalLayout {
+        spacing: 18px;
+        VerticalLayout {
+            spacing: 6px;
+            Heading { text: "Restore from a file"; }
+            Note { text: "Restoring replaces your library and settings, including the config path. Save a copy first."; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Action { text: "Restore backup…"; operation: "restore"; danger: true; }
+        }
+    }
+}
+
+component Logs inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 8px;
+        Heading { text: "Application log"; vertical-alignment: center; }
+        Action { text: "Refresh logs"; operation: "logs"; }
+        Action { text: "Open folder"; operation: "folder"; }
+    }
+    if Settings.log-path != "": Readout { caption: "Log file"; value: Settings.log-path; }
+    TextEdit {
+        read-only: true;
+        text: Settings.logs;
+        font-family: Settings.platform == "windows" ? "Consolas" : "monospace";
+        font-size: 14px;
+        wrap: word-wrap;
+        vertical-stretch: 1;
+        accessible-label: "Application log";
+    }
+}
+
+component About inherits Rectangle {
+    background: Studio.panel;
+    border-color: Studio.stroke;
+    border-width: 1px;
+    border-radius: 3px;
+    VerticalLayout {
+        padding: 26px;
+        spacing: 20px;
+        HorizontalLayout {
+            spacing: 20px;
+            Image { source: @image-url("../icons/icon.svg"); width: 76px; height: 76px; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Heading { text: "SmartEQ"; font-size: 32px; font-weight: 750; }
+                Label { text: "PRESET SWITCHER   /   " + Settings.version; color: Studio.accent; }
+            }
+        }
+        Note {
+            text: "Organize your presets, discover AutoEQ profiles and switch listening setups from the library or system tray.";
+            font-size: 16px;
+            color: Studio.ink;
+        }
+        Note { text: "Windows uses Equalizer APO. Linux exports compatible presets for PipeWire and manual EQ tools."; }
+        Divider {}
+        VerticalLayout {
+            spacing: 8px;
+            Label { text: "PROJECT"; }
+            Value { text: "https://github.com/smyhlin/SmartEqualizerPresetsSwitcher"; accessible-label: "Project URL"; }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Action { text: "Project on GitHub"; operation: "repository"; primary: true; }
+            Action { text: "AutoEQ project"; operation: "autoeq"; }
+        }
+        Divider {}
+        HorizontalLayout {
+            spacing: 12px;
+            Note { text: "Troubleshooting"; color: Studio.ink; font-weight: 600; vertical-alignment: center; }
+            Action { text: "Open logs folder"; operation: "folder"; quiet: true; }
+        }
+    }
+}
+
+export component SettingsPane inherits Rectangle {
+    in property <bool> about;
+    private property <int> section: 0;
+    private property <length> gutter: max(root.width < 640px ? 16px : 24px, (root.width - 1240px) / 2);
+    background: Studio.canvas;
+
+    VerticalLayout {
+        padding-top: 18px;
+        spacing: 16px;
+        if !root.about: HorizontalLayout {
+            padding-left: root.gutter;
+            padding-right: root.gutter;
+            spacing: 16px;
+            if root.width >= 640px: Heading { text: "Settings"; font-size: 24px; vertical-alignment: center; }
+            Rectangle {
+                background: Studio.inset;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Studio.stroke;
+                HorizontalLayout {
+                    padding: 4px;
+                    spacing: 3px;
+                    Button { text: "Audio backend"; checked: root.section == 0; quiet: root.section != 0; clicked => { root.section = 0; } }
+                    Button { text: "Startup & backup"; checked: root.section == 1; quiet: root.section != 1; clicked => { root.section = 1; } }
+                    Button { text: "Logs"; checked: root.section == 2; quiet: root.section != 2; enabled: !Settings.busy; clicked => { root.section = 2; Settings.run("logs", ""); } }
+                }
+            }
+        }
+        if Settings.message != "": Readout {
+            gutter: root.gutter;
+            caption: "Settings status";
+            value: Settings.message;
+            ink: Settings.busy ? Studio.accent : Studio.ink;
+        }
+        if root.about: ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            viewport-width: self.visible-width;
+            viewport-height: max(self.visible-height, page.preferred-height);
+            page := VerticalLayout {
+                padding-left: max(16px, (root.width - 680px) / 2);
+                padding-right: self.padding-left;
+                padding-bottom: 18px;
+                alignment: center;
+                About {}
+            }
+        }
+        if !root.about && root.section == 0: ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            viewport-width: self.visible-width;
+            VerticalLayout {
+                padding-left: root.gutter;
+                padding-right: root.gutter;
+                padding-bottom: 20px;
+                alignment: start;
+                Backend { compact: root.width < 920px; }
+            }
+        }
+        if !root.about && root.section == 1: ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            viewport-width: self.visible-width;
+            VerticalLayout {
+                padding-left: max(root.gutter, (root.width - 920px) / 2);
+                padding-right: self.padding-left;
+                padding-bottom: 20px;
+                alignment: start;
+                Preferences {}
+            }
+        }
+        if !root.about && root.section == 2: Logs {
+            padding-left: root.gutter;
+            padding-right: root.gutter;
+            padding-bottom: 20px;
+        }
+    }
+}

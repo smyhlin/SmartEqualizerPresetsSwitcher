@@ -1,213 +1,34 @@
-# AGENTS.md
+# SmartEQPresetSwitcher contributor notes
 
-Repository instructions for coding agents working on SmartEQPresetSwitcher.
+SmartEQPresetSwitcher is a native Rust and Slint desktop app for Windows and Linux. Read the affected code first and keep changes focused. The root `Cargo.toml` defines the package and version; commit `Cargo.lock`. The Cargo executable is `smart_eq_preset_switcher`; Linux packages expose `smart-eq-preset-switcher`.
 
-Keep this file short and practical. Do not expand it with generic advice. Agents should read the code first, reproduce issues where possible, and prefer small, targeted patches over broad rewrites.
+## Source map
 
-## Project summary
+- `build.rs` compiles `ui/app.slint` and its imported Slint components. Keep layout and transient presentation in `ui/` and backend work in Rust.
+- `src/main.rs`, `src/lib.rs`, `src/desktop.rs`: startup, shared state, window, tray and shortcuts. Dispatch terminal and headless modes without initializing the desktop. Keep the window reachable if the tray or shortcut is unavailable.
+- `src/library.rs`, `src/discover.rs`, `src/settings.rs`: bind the corresponding views. Preserve unsaved drafts across unrelated refreshes and confirm before discarding edits. Refresh the library, settings and tray after mutations.
+- `src/state.rs`, `src/commands.rs`: persisted data, backups, managed config and platform services. Preserve existing data paths, backup compatibility and legacy migration. Use old branding only for migration.
+- `src/autoeq.rs`, `src/linux_eq.rs`, `src/autorun.rs`, `src/tui.rs`, `src/logging.rs`: catalog and downloads, Linux exports, startup, terminal commands and diagnostics.
+- `icons/` and `resources/` contain source assets. Keep build, bootstrap and installer scripts in `scripts/`.
 
-SmartEQPresetSwitcher is a Tauri 2 + SvelteKit + Rust desktop app for EQ preset management.
+Use weak Slint handles in callbacks. Keep network, installation and service operations off the UI thread. Release state locks before UI callbacks or process waits. Report actionable errors and log external command failures. Keep platform-specific code behind `#[cfg(target_os = "...")]`. Equalizer APO installation, Device Selector, registry `ConfigPath`, UAC and Run-key autorun are Windows-only.
 
-Core stack:
+## Linux audio safety
 
-- Frontend: SvelteKit, TypeScript, Tailwind-style utility classes.
-- Backend: Rust, Tauri 2 commands, app state persisted in per-user config.
-- Windows backend: Equalizer APO integration.
-- Linux backend: PipeWire-oriented EQ export and filter-chain setup.
-- Packaging: Arch `makepkg`, Debian bundle, optional AppImage, Windows Tauri bundle.
+**Disable EQ is a soft bypass, not graph teardown.** Persist `eq_disabled=true`, clear the active selection and write `Preamp: -0.1 dB` to the shadow `linux-eq/active-parametric-eq.txt`. Keep the PipeWire configuration and exports. Apply a preset to re-enable EQ. Preserve bypass across GUI, tray, TUI, boot sync and backup restore.
 
-Current source version: `0.3.0`.
+Never delete links, remove the filter-chain snippet or active exports, or force streams back to hardware on disable. These actions can mute audio. Any future teardown needs its own explicit action. Export readiness is not proof of routing. Do not conflate `pactl` sinks, `wpctl` IDs and PipeWire nodes. See [Linux diagnostics](docs/TUI_AND_LINUX.md#diagnostics) for paths and inspection commands.
 
-## Most important current design decision
+## Checks and packaging
 
-Linux “Disable EQ” is intentionally a **soft bypass**, not a PipeWire graph teardown.
-
-Do not reintroduce hard routing teardown for normal disable.
-
-Current bypass behavior:
-
-- Set `eq_disabled=true`.
-- Clear active preset selection.
-- Write a flat shadow parametric preset:
-
-```text
-Preamp: -0.1 dB
-```
-
-- Keep the PipeWire EQ pipeline/config alive.
-- Re-enable by selecting/applying a preset again.
-
-Never use normal Disable EQ to:
-
-- delete PipeWire links,
-- remove PipeWire config,
-- remove active export files,
-- force-move every stream back to hardware,
-- tear down the filter-chain graph.
-
-Those hard actions can mute system audio on PipeWire/WirePlumber and belong only in a future explicit reset/teardown action.
-
-## Linux EQ architecture
-
-Linux is not Equalizer APO. Linux support is compatibility/export tooling.
-
-Important files:
-
-```text
-src-tauri/src/linux_eq.rs       # Linux export, GraphicEQ/parametric conversion, PipeWire config generation
-src-tauri/src/commands.rs       # Tauri commands, backend status, Linux setup/bypass commands
-src-tauri/src/state.rs          # persisted app metadata, groups, presets, eq_disabled
-src-tauri/src/tui.rs            # TUI commands including disable
-src-tauri/src/lib.rs            # app setup, tray, command registration
-src/lib/types.ts                # frontend shared types
-src/lib/tauri.ts                # invoke wrappers
-src/routes/+page.svelte         # main GUI flow
-src/lib/components/*            # UI panels/modals
-```
-
-Linux runtime paths:
-
-```text
-~/.config/SmartEQPresetSwitcher/linux-eq/active-equalizerapo.txt
-~/.config/SmartEQPresetSwitcher/linux-eq/active-parametric-eq.txt
-~/.config/pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf
-```
-
-Use PipeWire/WirePlumber tooling for diagnostics:
+Run applicable checks from the repository root:
 
 ```bash
-pactl get-default-sink
-pactl list short sinks
-pactl list short sink-inputs
-wpctl status --name
-pw-link -lI
-journalctl --user -u pipewire.service -u wireplumber.service -b -n 120 --no-pager
-```
-
-## Windows EQ architecture
-
-Windows-specific Equalizer APO behavior must stay behind Windows cfg gates where applicable.
-
-Windows-only flows:
-
-- APO install/reinstall helper.
-- APO Device Selector.
-- Registry `ConfigPath` detection/update.
-- Windows Run-key autorun.
-
-Linux UI must not show Windows APO troubleshooting controls.
-
-## Build scripts and packaging
-
-Scripts live in `scripts/`; do not add root-level bootstrap scripts.
-
-Common commands:
-
-```bash
-npm ci
-npm run check
-bash -n scripts/*.sh
+cargo check --locked
+cargo test --locked
 scripts/check-project.sh --strict-source
 ```
 
-Linux builds:
+For audio changes, include a manual plan for apply, bypass, restart and reapply. Check the app log, sink and stream routing, not just file existence. For packaging changes, exercise the affected native builder on its host; see [Building](docs/BUILDING.md). Arch uses `makepkg`, not hand-written pacman metadata, a Debian package or an AppImage by default. Keep an existing system Rust toolchain on Arch. Do not force a display backend in the launcher.
 
-```bash
-scripts/bootstrap-linux.sh
-scripts/build-linux.sh
-scripts/build-linux.sh --arch
-scripts/build-arch-package.sh
-```
-
-Arch package rules:
-
-- Use `tauri build --no-bundle` for production asset embedding.
-- Use `makepkg` for the final `.pkg.tar.zst`.
-- Do not hand-roll pacman package metadata.
-- `/usr/bin/smart-eq-preset-switcher` is a launcher wrapper.
-- The real binary lives under `/usr/lib/smart-eq-preset-switcher/`.
-
-Generated folders must not be committed:
-
-```text
-node_modules/
-.svelte-kit/
-build/
-dist/
-src-tauri/target/
-src-tauri/gen/
-```
-
-## Validation expectations
-
-Before saying a patch is done, run the strongest available checks:
-
-```bash
-npm run check
-bash -n scripts/*.sh
-scripts/check-project.sh --strict-source
-```
-
-If Rust is available:
-
-```bash
-cargo check --manifest-path src-tauri/Cargo.toml
-```
-
-If packaging was touched on Arch:
-
-```bash
-scripts/build-arch-package.sh
-sudo pacman -U dist/arch/smart-eq-preset-switcher-*.pkg.tar.zst
-```
-
-If Linux audio behavior was touched, include manual runtime checks in the response:
-
-```bash
-smart-eq-preset-switcher --gui 2>&1 | tee /tmp/smarteq-run.log
-cat ~/.config/SmartEQPresetSwitcher/logs/application.log | tail -120
-pactl get-default-sink
-pactl list short sinks
-wpctl status --name
-pw-link -lI | grep -i 'smart\|eq\|alsa_output'
-```
-
-## Documentation rules
-
-When behavior changes, update docs in the same patch:
-
-- `README.md` for user-facing behavior.
-- `docs/BUILDING.md` for build/bootstrap/package changes.
-- `docs/TUI_AND_LINUX.md` for Linux runtime, TUI and PipeWire behavior.
-- `CHANGELOG.md` for release-level changes.
-
-Use honest wording. Do not claim Linux system EQ is “connected” unless the app can actually verify the relevant state.
-
-## Coding style rules
-
-- Prefer small, direct functions over large rewrites.
-- Do not swallow errors in new code; log stdout/stderr/status for external commands.
-- Keep UI status messages clear and user-facing.
-- Keep platform-specific code behind `#[cfg(target_os = "...")]` where possible.
-- Keep command names stable unless the frontend and docs are updated together.
-- Do not add new dependencies without a clear reason.
-- Do not regenerate `src-tauri/gen/` into commits.
-
-## Common traps
-
-- Do not confuse `smart_eq_preset_switcher` with installed wrapper `smart-eq-preset-switcher`.
-- Do not run `.deb` as the preferred package on Arch; use the pacman package.
-- Do not assume `pactl` names, `wpctl` IDs and PipeWire node names are interchangeable.
-- Do not make AppImage the default Linux output on Arch.
-- Do not reintroduce `rustup` as mandatory on Arch when system `rust` exists.
-- Do not bring back old branding except for explicit migration compatibility.
-
-## Current source of truth for bypass
-
-The simplified Linux bypass strategy is deliberate:
-
-```text
-Disable EQ = flat shadow preset, Preamp: -0.1 dB
-```
-
-If a future task asks for “proper hard disable”, first reproduce the bug and add it as a separate explicit action such as “Reset PipeWire EQ graph”. Do not change the normal Disable EQ path back into graph teardown.
+Keep `target/` and `dist/` out of source control. Update [README](README.md) for user-facing changes, [Building](docs/BUILDING.md) for build and packaging changes, and [Terminal and Linux](docs/TUI_AND_LINUX.md) for command or audio changes.

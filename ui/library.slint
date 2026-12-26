@@ -1,0 +1,745 @@
+import { ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { Studio, Button } from "studio.slint";
+import { ResponseChart } from "response.slint";
+
+// The unfiltered index is retained even when search hides neighbouring rows.
+export struct LibraryRow {
+    name: string,
+    detail: string,
+    emoji: string,
+    playing: bool,
+    position: int,
+}
+export struct LibraryPreset { row: LibraryRow, content: string, wav: string, error: string }
+export struct LibraryGroup { row: LibraryRow, presets: [LibraryPreset] }
+export enum LibraryAction {
+    delete-group, delete-preset, import-files, export-file, save, apply, bypass,
+    attach-wav, remove-wav, reveal-wav, revert
+}
+
+export global Library {
+    out property <length> side-by-side: 750px;
+    in-out property <[LibraryGroup]> catalog;
+    in-out property <[LibraryRow]> groups;
+    in-out property <[LibraryRow]> presets;
+    in-out property <[string]> destinations;
+    in-out property <string> group;
+    in-out property <string> preset;
+    in-out property <string> emoji;
+    in-out property <int> group-index: -1;
+    in-out property <int> preset-index: -1;
+    in-out property <string> group-query;
+    in-out property <string> preset-query;
+    in-out property <bool> busy;
+    in-out property <bool> bypassed;
+    in-out property <string> active-label;
+    in-out property <string> saved;
+    in-out property <string> draft;
+    out property <bool> dirty: self.draft != self.saved;
+    in-out property <string> config-path;
+    in-out property <string> wav-path;
+    in-out property <string> wav-error;
+    callback search();
+    callback pick(bool, string);
+    callback submit(bool, bool, string, string);
+    callback run(LibraryAction);
+    callback activate(string);
+    callback edited();
+    callback reorder(bool, string, int);
+    callback move-to(string, string);
+}
+
+global Drag {
+    in-out property <string> source;
+    in-out property <bool> group;
+    in-out property <length> pointer-x;
+    in-out property <length> pointer-y;
+}
+
+component Shelf inherits Rectangle {
+    in property <bool> is-group;
+    in property <bool> limit-popup-to-right-edge;
+    in property <[LibraryRow]> rows;
+    in property <int> current;
+    in property <string> selection;
+    in-out property <string> query;
+    callback released();
+    private property <bool> narrow: root.width < 210px;
+    private property <color> marker: root.is-group ? Studio.ink : Studio.accent;
+    private property <length> row-height: root.height < 400px ? 46px : 50px;
+    private property <length> offset: Drag.pointer-y - list.absolute-position.y;
+    private property <float> drop-row: (self.offset - list.viewport-y) / self.row-height;
+    private property <bool> over-list: Drag.source != "" && Drag.pointer-x >= list.absolute-position.x
+        && Drag.pointer-x < list.absolute-position.x + list.visible-width
+        && self.offset >= 0px && self.offset < list.visible-height;
+    private property <int> insertion: min(self.rows.length, max(0, round(self.drop-row)));
+    private property <bool> creating;
+    private property <string> input-name;
+    private property <string> input-emoji;
+
+    public function finish-drag() {
+        if !root.over-list { return; }
+        if root.is-group == Drag.group {
+            Library.reorder(root.is-group, Drag.source, root.insertion);
+        } else if root.is-group && root.drop-row >= 0 && root.drop-row < root.rows.length {
+            Library.move-to(Drag.source, root.rows[floor(root.drop-row)].name);
+        }
+    }
+
+    function edit(creating: bool) {
+        root.creating = creating;
+        root.input-name = creating ? "" : root.selection;
+        root.input-emoji = creating || !root.is-group ? "" : Library.emoji;
+        form.show();
+    }
+
+    function step(delta: int, reorder: bool) {
+        if root.current < 0 {
+            if !reorder && root.rows.length > 0 { Library.pick(root.is-group, root.rows[0].name); }
+            return;
+        }
+        if root.current + delta < 0 || root.current + delta >= root.rows.length { return; }
+        if reorder {
+            Library.reorder(root.is-group, root.selection, root.current + (delta < 0 ? -1 : 2));
+        } else {
+            Library.pick(root.is-group, root.rows[root.current + delta].name);
+        }
+    }
+
+    function reveal-selection() {
+        if root.current < 0 {
+            list.viewport-y = 0px;
+        } else if list.viewport-y + root.current * root.row-height < 0px {
+            list.viewport-y = -root.current * root.row-height;
+        } else if list.viewport-y + (root.current + 1) * root.row-height > list.visible-height {
+            list.viewport-y = min(0px, list.visible-height - (root.current + 1) * root.row-height);
+        }
+    }
+    changed current => { root.reveal-selection(); }
+
+    function clear-search() {
+        root.query = "";
+        Library.search();
+        search.focus();
+    }
+
+    background: Studio.panel;
+    border-color: Studio.stroke;
+    border-width: 1px;
+    border-radius: 3px;
+    VerticalLayout {
+        padding: root.height < 255px ? 9px : 12px;
+        spacing: root.height < 450px ? 7px : 10px;
+        HorizontalLayout {
+            height: 32px;
+            spacing: root.narrow ? 5px : 8px;
+            Text {
+                text: root.is-group ? "GROUPS" : "PRESETS";
+                color: Studio.ink;
+                font-size: root.narrow ? 11px : 12px;
+                letter-spacing: 1px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.rows.length;
+                color: Studio.muted;
+                font-family: Studio.mono;
+                font-size: 13px; vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "+ New";
+                width: root.narrow ? 58px : 68px;
+                accessible-label: root.is-group ? "New group" : "New preset";
+                enabled: !Library.busy && (root.is-group || Library.group != "");
+                clicked => { root.edit(true); }
+            }
+        }
+        search := LineEdit {
+            min-width: 0px;
+            enabled: !Library.busy;
+            placeholder-text: root.is-group ? "Search library" : "Search this group";
+            accessible-label: root.is-group ? "Search groups and preset contents" : "Search presets and contents in this group";
+            text <=> root.query;
+            edited => { Library.search(); }
+            accepted => {
+                if root.rows.length > 0 { Library.pick(root.is-group, root.rows[0].name); }
+                keys.focus();
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape && root.query != "" {
+                    root.clear-search();
+                    return accept;
+                }
+                if event.text == Key.DownArrow && root.rows.length > 0 {
+                    if root.current < 0 { Library.pick(root.is-group, root.rows[0].name); }
+                    keys.focus();
+                    root.reveal-selection();
+                    return accept;
+                }
+                reject
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-width: keys.has-focus ? 1px : 0px;
+            border-color: root.marker;
+            border-radius: 2px;
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if Library.busy { return reject; }
+                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                        root.step(event.text == Key.UpArrow ? -1 : 1, event.modifiers.alt);
+                        return accept;
+                    }
+                    if event.text == Key.Return && !root.is-group && root.current >= 0 {
+                        Library.run(LibraryAction.apply);
+                        return accept;
+                    }
+                    if event.text == Key.F2 && root.current >= 0 {
+                        root.edit(false);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            list := ListView {
+                horizontal-scrollbar-policy: always-off;
+                viewport-width: self.visible-width;
+                mouse-drag-pan-enabled: false;
+                accessible-label: root.is-group ? "Groups" : "Presets";
+                accessible-item-count: root.rows.length;
+                accessible-delegate-focus: root.current;
+                for item[index] in root.rows: Rectangle {
+                    height: root.row-height;
+                    width: list.visible-width;
+                    accessible-role: list-item;
+                    accessible-label: item.name + ", " + item.detail + (root.is-group && item.playing ? ", active" : "");
+                    accessible-item-selectable: true;
+                    accessible-item-selected: index == root.current;
+                    accessible-item-index: index;
+                    accessible-action-default => { Library.pick(root.is-group, item.name); }
+                    tile := Rectangle {
+                        x: 2px; y: 2px;
+                        width: parent.width - 4px; height: parent.height - 4px;
+                        private property <bool> selected: index == root.current;
+                        private property <bool> receiving: root.over-list && root.is-group && !Drag.group && floor(root.drop-row) == index;
+                        border-width: self.receiving ? 1px : 0px;
+                        border-color: Studio.accent;
+                        background: self.receiving ? Studio.tint : self.selected ? Studio.raised : hit.has-hover ? Studio.stroke.with-alpha(0.45) : transparent;
+                        if tile.selected: Rectangle {
+                            x: 0px; y: 0px;
+                            width: 3px; background: root.is-group ? Studio.ink : Studio.accent;
+                        }
+                        HorizontalLayout {
+                            padding-left: root.narrow ? 7px : 10px;
+                            padding-right: root.narrow ? 7px : 10px;
+                            spacing: root.narrow ? 6px : 9px;
+                            if root.is-group: Rectangle {
+                                width: root.narrow ? 22px : 30px;
+                                if item.emoji != "": Text {
+                                    text: item.emoji;
+                                    font-size: 18px;
+                                    color: Studio.ink;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if item.emoji == "": Path {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px; height: 16px;
+                                    stroke: Studio.muted;
+                                    stroke-width: 1.5px;
+                                    stroke-line-join: round;
+                                    commands: "M3 3 H9 L12 6 H21 Q23 6 23 8 V19 Q23 21 21 21 H3 Q1 21 1 19 V5 Q1 3 3 3 Z M1 10 H23";
+                                }
+                            }
+                            if !root.is-group: Text {
+                                text: (item.position < 9 ? "0" : "") + (item.position + 1);
+                                font-family: Studio.mono;
+                                color: tile.selected ? Studio.accent : Studio.muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center; spacing: 2px;
+                                Text {
+                                    text: item.name; min-width: 0px; overflow: elide;
+                                    color: tile.selected ? root.marker : Studio.ink;
+                                    font-weight: tile.selected ? 700 : 500;
+                                    font-size: 14px;
+                                }
+                                Text {
+                                    text: item.detail; min-width: 0px; overflow: elide;
+                                    color: item.playing && !root.is-group ? Studio.accent : Studio.muted;
+                                    font-size: 12px;
+                                }
+                            }
+                            if item.playing: Rectangle {
+                                width: 16px;
+                                Path {
+                                    y: (parent.height - self.height) / 2; height: 17px;
+                                    stroke: Studio.accent;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                    commands: "M1 6 V12 M5 1 V17 M9 4 V14 M13 7 V11";
+                                }
+                            }
+                        }
+                        hit := TouchArea {
+                            enabled: !Library.busy;
+                            mouse-cursor: grab;
+                            private property <bool> moved-row;
+                            moved => {
+                                if self.pressed && (self.moved-row || abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 5px) {
+                                    self.moved-row = true;
+                                    Drag.source = item.name;
+                                    Drag.group = root.is-group;
+                                    Drag.pointer-x = self.absolute-position.x + self.mouse-x;
+                                    Drag.pointer-y = self.absolute-position.y + self.mouse-y;
+                                }
+                            }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.cancel {
+                                    Drag.source = "";
+                                } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                                    self.moved-row = false;
+                                    keys.focus();
+                                } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && self.moved-row {
+                                    Drag.pointer-x = self.absolute-position.x + self.mouse-x;
+                                    Drag.pointer-y = self.absolute-position.y + self.mouse-y;
+                                    root.released();
+                                    Drag.source = "";
+                                }
+                            }
+                            clicked => { if !self.moved-row { Library.pick(root.is-group, item.name); } }
+                            double-clicked => {
+                                if !self.moved-row && !root.is-group && root.selection == item.name { Library.activate(item.name); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.over-list && root.is-group == Drag.group: Rectangle {
+                x: 4px; width: parent.width - 8px; height: 3px;
+                y: clamp(list.viewport-y + root.insertion * root.row-height, 0px, parent.height - self.height);
+                background: root.marker;
+                border-radius: 2px;
+            }
+            if root.rows.length == 0: VerticalLayout {
+                padding: 10px; spacing: 8px; alignment: center;
+                Text {
+                    text: root.query != "" ? "No matches" : root.is-group ? "No groups yet"
+                        : Library.group == "" ? "No group selected" : "No presets yet";
+                    font-size: 14px; font-weight: 600; color: Studio.ink;
+                    horizontal-alignment: center; wrap: word-wrap;
+                }
+                Text {
+                    text: root.query != "" ? "Try a different name or EQ setting."
+                        : root.is-group ? "Create a group or import a file to get started."
+                        : Library.group == "" ? "Select a group to see its presets."
+                        : "Add a preset with + New or import a TXT or WAV file.";
+                    font-size: 13px; color: Studio.muted;
+                    horizontal-alignment: center; wrap: word-wrap;
+                }
+                if root.query != "": Button {
+                    text: "Clear search";
+                    enabled: !Library.busy;
+                    clicked => { root.clear-search(); }
+                }
+            }
+        }
+        if root.rows.length > 0: VerticalLayout {
+            height: 39px;
+            spacing: 6px;
+            Rectangle { height: 1px; background: Studio.stroke; }
+            HorizontalLayout {
+                spacing: 4px;
+                Button {
+                    text: root.is-group ? "Edit group" : "Rename";
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    quiet: true;
+                    enabled: !Library.busy && root.current >= 0;
+                    clicked => { root.edit(false); }
+                }
+                Button {
+                    text: "Delete"; min-width: 0px;
+                    horizontal-stretch: 1;
+                    quiet: true; danger: true;
+                    accessible-label: root.is-group ? "Delete group" : "Delete preset";
+                    enabled: !Library.busy && root.current >= 0;
+                    clicked => { Library.run(root.is-group ? LibraryAction.delete-group : LibraryAction.delete-preset); }
+                }
+            }
+        }
+    }
+
+    form := PopupWindow {
+        x: root.limit-popup-to-right-edge ? min(8px, root.width - self.width - 8px) : 8px;
+        y: 48px;
+        width: 356px;
+        height: root.is-group ? 296px : 186px;
+        close-policy: close-on-click-outside;
+        forward-focus: field;
+        Rectangle {
+            background: Studio.panel; border-color: Studio.stroke;
+            border-width: 1px; border-radius: 3px;
+            FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Escape { form.close(); return accept; }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 18px; spacing: 12px;
+                    Text {
+                        text: root.is-group ? (root.creating ? "New group" : "Edit group") : (root.creating ? "New preset" : "Rename preset");
+                        font-size: 19px; font-weight: 700; color: Studio.ink;
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.is-group ? "GROUP NAME" : "PRESET NAME";
+                            color: root.marker; font-size: 11px; font-weight: 700; letter-spacing: 1px;
+                        }
+                        field := LineEdit {
+                            text <=> root.input-name;
+                            accessible-label: root.is-group ? "Group name" : "Preset name";
+                            placeholder-text: "Enter a name";
+                            accepted => { if submit.enabled { submit.clicked(); } }
+                        }
+                    }
+                    if root.is-group: VerticalLayout {
+                        spacing: 7px;
+                        Text {
+                            text: "EMOJI  /  OPTIONAL";
+                            color: Studio.muted; font-size: 11px; font-weight: 700; letter-spacing: 1px;
+                        }
+                        LineEdit {
+                            text <=> root.input-emoji;
+                            accessible-label: "Group emoji";
+                            placeholder-text: "Paste an emoji or choose below";
+                            accepted => { if submit.enabled { submit.clicked(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            for symbol in ["🎧", "🔊", "🎸", "🎹", "🎙", "🎮", ""]: Button {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                text: symbol == "" ? "×" : symbol;
+                                accessible-label: symbol == "" ? "Clear emoji" : symbol;
+                                checked: symbol != "" && root.input-emoji == symbol;
+                                clicked => { root.input-emoji = symbol; }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        Button { text: "Cancel"; quiet: true; clicked => { form.close(); } }
+                        submit := Button {
+                            text: root.creating ? "Create" : "Save";
+                            primary: true;
+                            enabled: root.input-name != "" && !Library.busy;
+                            clicked => {
+                                Library.submit(root.is-group, root.creating, root.input-name, root.input-emoji);
+                                form.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Editor inherits Rectangle {
+    private property <bool> ready: Library.preset != "" && !Library.busy;
+    private property <bool> attached: Library.wav-path != "";
+    private property <bool> compact: root.height < 550px;
+    private property <bool> wav-row: root.attached || root.width < 600px;
+    private property <bool> expand-text;
+    background: Studio.panel;
+    border-color: Studio.stroke;
+    border-width: 1px;
+    border-radius: 3px;
+
+    VerticalLayout {
+        padding: root.compact ? 12px : 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: root.compact ? 44px : 52px;
+            spacing: 8px;
+            VerticalLayout {
+                spacing: 2px;
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: Library.group == "" ? "PRESET EDITOR" : Library.group;
+                    color: Studio.muted; font-size: 12px; font-weight: 650;
+                    min-width: 0px; overflow: elide; letter-spacing: 0.6px;
+                }
+                Text {
+                    text: Library.preset == "" ? "Add a preset" : Library.preset;
+                    font-size: root.compact ? 19px : 23px; font-weight: 700;
+                    min-width: 0px; overflow: elide;
+                    color: Studio.ink;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    Button {
+                        text: "Import…"; min-width: 76px;
+                        enabled: !Library.busy;
+                        clicked => { Library.run(LibraryAction.import-files); }
+                    }
+                    Button {
+                        text: Library.bypassed ? "Bypassed" : "Bypass EQ";
+                        min-width: 87px;
+                        enabled: !Library.busy && !Library.bypassed;
+                        clicked => { Library.run(LibraryAction.bypass); }
+                    }
+                }
+            }
+        }
+        if Library.preset == "": VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            Text {
+                text: "No preset selected";
+                font-weight: 650; font-size: 18px; color: Studio.ink;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Import a preset file, create one from scratch, or look up your headphones in AutoEQ.";
+                color: Studio.muted; font-size: 14px;
+                wrap: word-wrap; horizontal-alignment: center;
+            }
+        }
+        if Library.preset != "": VerticalLayout {
+            spacing: root.compact ? 7px : 8px;
+            if !root.expand-text: ResponseChart {
+                content: Library.draft;
+                height: clamp(root.height * 0.30, 122px, 290px);
+            }
+            HorizontalLayout {
+                spacing: 5px; height: 32px;
+                Text {
+                    text: "Preset editor"; font-size: 14px; font-weight: 650;
+                    color: Studio.ink; min-width: 0px; overflow: elide;
+                    horizontal-stretch: 1; vertical-alignment: center;
+                }
+                if !root.wav-row: Button {
+                    text: "Attach WAV…"; quiet: true;
+                    enabled: root.ready;
+                    clicked => { Library.run(LibraryAction.attach-wav); }
+                }
+                Button {
+                    text: root.expand-text ? "Show graph" : "Hide graph";
+                    min-width: 86px; quiet: true;
+                    clicked => { root.expand-text = !root.expand-text; }
+                }
+                Button {
+                    text: "Revert"; min-width: 58px; quiet: true;
+                    enabled: root.ready && Library.dirty;
+                    clicked => { Library.run(LibraryAction.revert); }
+                }
+                Button {
+                    text: "Export…"; min-width: 70px; quiet: true;
+                    enabled: root.ready;
+                    clicked => { Library.run(LibraryAction.export-file); }
+                }
+            }
+            TextEdit {
+                text <=> Library.draft;
+                read-only: Library.busy;
+                font-family: Studio.mono; font-size: 14px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+                min-width: 0px;
+                min-height: 72px;
+                placeholder-text: "Preamp: -3 dB";
+                edited => { Library.edited(); }
+                key-pressed(event) => {
+                    if root.ready && event.modifiers.control && event.text == "s" {
+                        Library.run(LibraryAction.save);
+                        return accept;
+                    }
+                    if root.ready && event.modifiers.control && event.text == Key.Return {
+                        Library.run(LibraryAction.apply);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            if root.wav-row: HorizontalLayout {
+                spacing: 6px; height: 32px;
+                Text {
+                    text: root.attached ? (Library.wav-error != "" ? Library.wav-error : Library.wav-path) : "Convolution";
+                    color: Library.wav-error != "" ? Studio.warning : Studio.muted;
+                    font-size: 13px; font-weight: 500;
+                    min-width: 0px; overflow: elide;
+                    vertical-alignment: center; horizontal-stretch: 1;
+                }
+                Button {
+                    text: root.attached ? "Replace…" : "Attach WAV…"; min-width: 80px;
+                    enabled: root.ready; quiet: true;
+                    clicked => { Library.run(LibraryAction.attach-wav); }
+                }
+                if root.attached: Button {
+                    text: "Show"; min-width: 50px; quiet: true;
+                    enabled: root.ready;
+                    clicked => { Library.run(LibraryAction.reveal-wav); }
+                }
+                if root.attached: Button {
+                    text: "Remove"; min-width: 68px; quiet: true; danger: true;
+                    enabled: root.ready;
+                    clicked => { Library.run(LibraryAction.remove-wav); }
+                }
+            }
+            Rectangle { height: 1px; background: Studio.stroke; }
+            HorizontalLayout {
+                height: 38px; spacing: 9px;
+                Text {
+                    text: Library.dirty ? "Unsaved edits" : root.width >= 600px ? "Ctrl + Enter to apply" : "";
+                    min-width: 0px; overflow: elide;
+                    color: Library.dirty ? Studio.warning : Studio.muted;
+                    font-size: 13px; font-weight: 550;
+                    vertical-alignment: center; horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Save"; min-width: 76px;
+                    enabled: root.ready && Library.dirty;
+                    clicked => { Library.run(LibraryAction.save); }
+                }
+                Button {
+                    text: Library.dirty ? "Save & apply" : "Apply preset";
+                    min-width: 125px;
+                    primary: true;
+                    enabled: root.ready;
+                    clicked => { Library.run(LibraryAction.apply); }
+                }
+            }
+        }
+    }
+}
+
+export component LibraryPane inherits Rectangle {
+    private property <bool> stacked: root.width < Library.side-by-side;
+    private property <length> gap: 7px;
+    private property <bool> can-move: Library.preset != "" && Library.destinations.length > 0;
+    background: Studio.canvas;
+    function release() {
+        groups.finish-drag();
+        presets.finish-drag();
+    }
+    VerticalLayout {
+        padding: root.gap;
+        spacing: root.gap;
+        Rectangle {
+            vertical-stretch: 1;
+            shelves := Rectangle {
+                x: 0px; y: 0px;
+                width: root.stacked ? parent.width : clamp(root.width * 0.28, 262px, 405px);
+                height: root.stacked ? min(325px, parent.height - root.gap - 445px) : parent.height;
+                groups := Shelf {
+                    x: 0px; y: 0px;
+                    width: root.stacked ? (shelves.width - root.gap) / 2 : shelves.width;
+                    height: root.stacked ? shelves.height : min((shelves.height - root.gap) * 0.48, 170px + 50px * clamp(Library.catalog.length, 1, 6));
+                    is-group: true;
+                    query <=> Library.group-query;
+                    rows: Library.groups;
+                    current: Library.group-index;
+                    selection: Library.group;
+                    released => { root.release(); }
+                }
+                presets := Shelf {
+                    x: root.stacked ? groups.width + root.gap : 0px;
+                    y: root.stacked ? 0px : groups.height + root.gap;
+                    width: groups.width;
+                    height: shelves.height - self.y;
+                    limit-popup-to-right-edge: root.stacked;
+                    query <=> Library.preset-query;
+                    rows: Library.presets;
+                    current: Library.preset-index;
+                    selection: Library.preset;
+                    released => { root.release(); }
+                }
+            }
+            Editor {
+                x: root.stacked ? 0px : shelves.width + root.gap;
+                y: root.stacked ? shelves.height + root.gap : 0px;
+                width: parent.width - self.x;
+                height: parent.height - self.y;
+            }
+        }
+        if Library.catalog.length > 0: HorizontalLayout {
+            height: root.can-move ? 34px : 24px;
+            spacing: 8px;
+            if root.can-move: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.width < 640px ? "Move to" : "Move preset to";
+                    font-size: 13px; color: Studio.muted;
+                    vertical-alignment: center;
+                }
+                destination := ComboBox {
+                    width: clamp(root.width * 0.20, 150px, 310px);
+                    model: Library.destinations;
+                    accessible-label: "Destination group";
+                    enabled: !Library.busy;
+                }
+                Button {
+                    text: "Move";
+                    enabled: destination.enabled && destination.current-value != "";
+                    clicked => { Library.move-to(Library.preset, destination.current-value); }
+                }
+            }
+            Text {
+                text: !root.can-move ? "Drag rows to reorder" : root.width >= 1000px ? "or drag a preset onto a group" : "";
+                color: Studio.muted; font-size: 12px;
+                horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                vertical-alignment: center;
+            }
+            for hint in [
+                { keys: "Alt + ↑ / ↓", action: "Reorder", show: true },
+                { keys: "F2", action: "Rename", show: !root.can-move || root.width >= 740px },
+                { keys: "Enter", action: "Apply", show: Library.preset-index >= 0 && (!root.can-move || root.width >= 640px) }
+            ]: HorizontalLayout {
+                spacing: 6px;
+                if hint.show: Rectangle {
+                    width: shortcut.preferred-width + 12px;
+                    height: 22px;
+                    background: Studio.panel;
+                    border-color: Studio.stroke; border-width: 1px; border-radius: 2px;
+                    shortcut := Text {
+                        text: hint.keys; font-size: 11px; font-weight: 600; color: Studio.ink;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if hint.show: Text {
+                    text: hint.action; font-size: 12px; color: Studio.muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if Drag.source != "": Rectangle {
+        x: clamp(Drag.pointer-x - root.absolute-position.x + 12px, 0px, root.width - self.width);
+        y: clamp(Drag.pointer-y - root.absolute-position.y + 12px, 0px, root.height - self.height);
+        width: 180px; height: 34px;
+        background: Studio.raised;
+        border-color: Drag.group ? Studio.ink : Studio.accent;
+        border-width: 1px; border-radius: 2px;
+        Text {
+            text: Drag.source; color: Studio.ink; font-weight: 600;
+            x: 8px; width: parent.width - 16px;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+}

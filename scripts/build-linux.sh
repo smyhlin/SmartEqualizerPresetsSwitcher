@@ -1,198 +1,164 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 022
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUN_BOOTSTRAP=1
-RUN_CHECK=1
-CLEAN=0
-MODE="auto"
+cd "$ROOT_DIR"
 
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+mode=auto
+bootstrap=1
+check=1
+clean=0
+install_tools=1
 for arg in "$@"; do
   case "$arg" in
-    --skip-bootstrap) RUN_BOOTSTRAP=0 ;;
-    --no-check|--skip-check) RUN_CHECK=0 ;;
-    --clean) CLEAN=1 ;;
-    --auto) MODE="auto" ;;
-    --arch|--pacman|--pkgbuild|--pkg.tar.zst) MODE="arch" ;;
-    --deb) MODE="deb" ;;
-    --appimage) MODE="appimage" ;;
-    --windows|--win|--windows-nsis|--cross-windows) MODE="windows" ;;
-    --all|--deb-appimage|--appimage-deb) MODE="deb,appimage" ;;
+    --skip-bootstrap) bootstrap=0 ;;
+    --no-install|--skip-system-install) install_tools=0 ;;
+    --no-check|--skip-check) check=0 ;;
+    --clean) clean=1 ;;
+    --auto) mode=auto ;;
+    --arch|--pacman|--pkgbuild|--pkg.tar.zst) mode=arch ;;
+    --deb) mode=deb ;;
+    --appimage) mode=appimage ;;
+    --windows|--win|--windows-nsis|--cross-windows) mode=windows ;;
+    --all|--deb-appimage|--appimage-deb) mode=all ;;
     -h|--help)
-      cat <<USAGE
-Build Linux x64 artifacts for SmartEQPresetSwitcher.
+      cat <<'USAGE'
+Usage: scripts/build-linux.sh [target] [options]
+       scripts/build-arch-package.sh [options]
+       scripts/build-deb.sh [options]
 
-Usage:
-  scripts/build-linux.sh [options]
-
-Default:
-  auto                  Arch/pacman -> Arch .pkg.tar.zst; Debian/Ubuntu -> .deb.
-
-Build target options:
-  --auto                Auto-select package target for this distro. Default.
-  --arch                Build Arch pacman package (.pkg.tar.zst).
-  --deb                 Build Debian package (.deb).
-  --appimage            Build AppImage only. Uses Tauri/linuxdeploy; may be distro-sensitive.
-  --windows             Cross-build Windows x64 NSIS installer from Linux using cargo-xwin.
-  --all                 Build Debian package and AppImage.
-
-Other options:
-  --skip-bootstrap      Do not run scripts/bootstrap-linux.sh before building.
-  --skip-check          Do not run Svelte/project checks during bootstrap/build.
-  --clean               Remove previous build outputs first.
-
-Outputs:
-  dist/arch/*.pkg.tar.zst
-  dist/deb/*.deb
-  src-tauri/target/release/bundle/appimage/*.AppImage
-  <cargo-target-dir>/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+  --auto             Select the host package format (default).
+  --arch             Build dist/arch/*.pkg.tar.zst using makepkg as a normal user.
+  --deb              Build dist/deb/*.deb using dpkg-deb.
+  --appimage         Build dist/appimage/*.AppImage using appimagetool on PATH.
+  --all              Build both Debian and AppImage outputs from one release build.
+  --windows          Cross-build dist/nsis/*.exe using cargo-xwin and NSIS.
+  --skip-bootstrap   Use the existing toolchain without running bootstrap.
+  --no-install       Verify tools without installing packages or toolchains.
+  --skip-check       Skip project checks before building.
+  --clean            Remove the selected package outputs first.
 USAGE
-      exit 0
-      ;;
-    *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+      exit 0 ;;
+    *) fail "Unknown argument: $arg" ;;
   esac
 done
 
-info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
-have() { command -v "$1" >/dev/null 2>&1; }
-
-target_root() {
-  if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
-    printf '%s\n' "$CARGO_TARGET_DIR"
-    return
-  fi
-
-  local cargo_config
-  cargo_config="$ROOT_DIR/.cargo/config.toml"
-  if [[ -f "$cargo_config" ]]; then
-    local cfg_target
-    cfg_target="$(grep -E '^\s*target-dir\s*=' "$cargo_config" 2>/dev/null | sed -E 's/.*=\s*"([^"]+)".*/\1/')"
-    if [[ -n "$cfg_target" ]]; then
-      if [[ "$cfg_target" = /* ]]; then
-        printf '%s\n' "$cfg_target"
-      else
-        # Resolve relative to the parent of .cargo/ (Cargo convention)
-        printf '%s\n' "$(cd "$ROOT_DIR" && realpath "$cfg_target")"
-      fi
-      return
-    fi
-  fi
-
-  for candidate in \
-    "$ROOT_DIR/../.cargo-target" \
-    "$ROOT_DIR/.cargo-target" \
-    "$ROOT_DIR/src-tauri/target"
-  do
-    if [[ -d "$candidate" ]]; then
-      printf '%s\n' "$candidate"
-      return
-    fi
-  done
-
-  printf '%s\n' "$ROOT_DIR/src-tauri/target"
-}
-
-is_arch_like() {
-  [[ -f /etc/arch-release ]] || have pacman
-}
-
-is_debian_like() {
-  [[ -f /etc/debian_version ]] || have apt-get
-}
-
-[[ "$(uname -s)" == "Linux" ]] || fail "This build script must be run on Linux."
+[[ $(uname -s) == Linux ]] || fail 'Run this script on Linux.'
 case "$(uname -m)" in
   x86_64|amd64) ;;
-  *) fail "Only Linux x86_64 builds are supported." ;;
+  *) fail 'Only Linux x86_64 hosts are supported.' ;;
 esac
 
-cd "$ROOT_DIR"
-
-if [[ "$MODE" == "auto" ]]; then
-  if is_arch_like; then
-    MODE="arch"
-  elif is_debian_like; then
-    MODE="deb"
+if [[ $mode == auto ]]; then
+  if [[ -f /etc/arch-release ]] || have pacman; then
+    mode=arch
+  elif [[ -f /etc/debian_version ]] || have apt-get; then
+    mode=deb
   else
-    MODE="appimage"
-    warn "Unknown Linux distro. Falling back to AppImage."
+    mode=appimage
   fi
 fi
 
-if [[ "$CLEAN" -eq 1 ]]; then
-  info "Cleaning build outputs."
-  TARGET_DIR="$(target_root)"
-  rm -rf build .svelte-kit dist/arch "$TARGET_DIR/release/bundle"
+args=()
+if (( !install_tools )); then
+  args+=(--no-install)
+  # Keep proxy auto-install disabled for the release build as well as bootstrap.
+  export RUSTUP_AUTO_INSTALL=0
+fi
+if (( !check )); then args+=(--skip-check); fi
+if [[ $mode == windows ]]; then
+  # The cross-builder owns bootstrap, target selection and installer generation.
+  if (( !bootstrap )); then args+=(--skip-bootstrap); fi
+  if (( clean )); then args+=(--clean); fi
+  exec bash scripts/build-windows-from-linux.sh "${args[@]}"
 fi
 
-if [[ "$RUN_BOOTSTRAP" -eq 1 ]]; then
-  info "Running Linux bootstrap."
-  if [[ "$RUN_CHECK" -eq 1 ]]; then
-    "$ROOT_DIR/scripts/bootstrap-linux.sh"
-  else
-    "$ROOT_DIR/scripts/bootstrap-linux.sh" --skip-check
-  fi
-else
-  info "Skipping bootstrap."
+if [[ $mode == arch && $EUID == 0 ]]; then
+  fail 'makepkg cannot run as root. Build as a normal user.'
+fi
+if [[ $mode == appimage || $mode == all ]]; then
+  have appimagetool || fail 'Install appimagetool on PATH for AppImage packaging, or select --arch or --deb.'
 fi
 
-if [[ "$RUN_CHECK" -eq 1 && "$RUN_BOOTSTRAP" -eq 0 ]]; then
-  info "Running project check."
-  npm run check
+# A previously installed per-user toolchain may not be on a CI shell's PATH.
+if ! have cargo; then export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"; fi
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
+if (( bootstrap )); then
+  bash scripts/bootstrap-linux.sh "${args[@]}"
+elif (( check )); then
+  bash scripts/check-project.sh
 fi
 
-case "$MODE" in
-  arch)
-    info "Building Arch pacman package."
-    # build-linux.sh has already handled bootstrap/checks above, so do not
-    # repeat the same Svelte/project check inside the delegated Arch builder.
-    args=(--skip-bootstrap --skip-check)
-    [[ "$CLEAN" -eq 1 ]] && args+=(--clean)
-    "$ROOT_DIR/scripts/build-arch-package.sh" "${args[@]}"
-    TARGET_DIR="$(target_root)"
-    info "Build artifacts:"
-    find dist/arch -type f -name '*.pkg.tar.zst' -print | sort || true
-    ;;
-  deb)
-    info "Building Debian package."
-    # build-linux.sh has already handled bootstrap/checks above, so do not
-    # repeat the same Svelte/project check inside the delegated deb builder.
-    args=(--skip-bootstrap --skip-check)
-    [[ "$CLEAN" -eq 1 ]] && args+=(--clean)
-    "$ROOT_DIR/scripts/build-deb.sh" "${args[@]}"
-    info "Build artifacts:"
-    find dist/deb -type f -name '*.deb' -print | sort || true
-    ;;
-  appimage)
-    warn "AppImage bundling uses Tauri/linuxdeploy and can fail on some distro/runtime combinations."
-    warn "On Arch, prefer './scripts/build-linux.sh --arch'."
-    info "Building AppImage."
-    npm run tauri -- build --bundles appimage
-    TARGET_DIR="$(target_root)"
-    info "Build artifacts:"
-    find "$TARGET_DIR/release/bundle/appimage" -type f -name '*.AppImage' -print | sort || true
-    ;;
-  windows)
-    info "Cross-building Windows NSIS installer from Linux."
-    args=(--skip-bootstrap)
-    [[ "$RUN_CHECK" -eq 0 ]] && args+=(--skip-check)
-    [[ "$CLEAN" -eq 1 ]] && args+=(--clean)
-    "$ROOT_DIR/scripts/build-windows-from-linux.sh" "${args[@]}"
-    ;;
-  deb,appimage|appimage,deb)
-    if ! have dpkg-deb; then
-      fail "dpkg-deb is required for .deb bundling. Install 'dpkg' manually or choose --arch/--appimage."
-    fi
-    warn "AppImage bundling uses Tauri/linuxdeploy and can fail on some distro/runtime combinations."
-    info "Building Debian package and AppImage."
-    npm run tauri -- build --bundles deb,appimage
-    TARGET_DIR="$(target_root)"
-    info "Build artifacts:"
-    find "$TARGET_DIR/release/bundle" -type f \( -name '*.AppImage' -o -name '*.deb' \) -print | sort || true
-    ;;
-  *)
-    fail "Unsupported build mode: $MODE"
-    ;;
-esac
+have cargo || fail 'cargo is required.'
+outputs=("$mode")
+if [[ $mode == all ]]; then outputs=(deb appimage); fi
+for format in "${outputs[@]}"; do
+  case "$format" in
+    arch) have makepkg || fail 'Install base-devel for makepkg.' ;;
+    deb) have dpkg-deb || fail 'Install dpkg for dpkg-deb.' ;;
+  esac
+  if (( clean )); then rm -rf -- "dist/$format"; fi
+  mkdir -p "dist/$format"
+done
+
+PKG_NAME=smart-eq-preset-switcher
+BIN_NAME=smart_eq_preset_switcher
+ICON_NAME=com.myhli.smarteqpresetswitcher
+PKG_VERSION="$(awk -F '"' '/^\[/ { pkg = ($0 ~ /^\[package\]/) } pkg && /^version[[:space:]]*=/ { print $2; exit }' Cargo.toml)"
+[[ $PKG_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.+-]+)?$ ]] || fail 'Invalid package version in Cargo.toml.'
+
+cargo build --release --locked --bin "$BIN_NAME"
+BIN="$CARGO_TARGET_DIR/release/$BIN_NAME"
+[[ -x $BIN ]] || fail "Release binary not found: $BIN"
+
+# Keep a single install tree for every format. Never clean a shared Cargo cache.
+WORK_DIR="$(mktemp -d "$ROOT_DIR/dist/.package.XXXXXXXX")"
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+APP_DIR="$WORK_DIR/AppDir"
+SHARE="$APP_DIR/usr/share"
+DESKTOP="$SHARE/applications/$ICON_NAME.desktop"
+ICON="$SHARE/icons/hicolor/512x512/apps/$ICON_NAME.png"
+LAUNCHER="$APP_DIR/usr/bin/$PKG_NAME"
+install -Dm755 "$BIN" "$APP_DIR/usr/lib/$PKG_NAME/$BIN_NAME"
+install -Dm644 LICENSE "$SHARE/licenses/$PKG_NAME/LICENSE"
+install -Dm644 icons/icon.png "$ICON"
+mkdir -p "$APP_DIR/usr/bin" "$SHARE/applications"
+cat > "$LAUNCHER" <<EOF
+#!/bin/sh
+exec /usr/lib/$PKG_NAME/$BIN_NAME "\$@"
+EOF
+chmod 755 "$LAUNCHER"
+cat > "$DESKTOP" <<EOF
+[Desktop Entry]
+Type=Application
+Name=SmartEQPresetSwitcher
+Comment=Manage equalizer presets and export PipeWire filters
+Exec=$PKG_NAME --gui
+Icon=$ICON_NAME
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupNotify=true
+EOF
+
+for format in "${outputs[@]}"; do
+  OUT_DIR="$ROOT_DIR/dist/$format"
+  case "$format" in
+    arch) source scripts/build-arch-package.sh ;;
+    deb) source scripts/build-deb.sh ;;
+    appimage)
+      # AppImage has no fixed installation prefix. Use relative entry points.
+      ln -sf "../lib/$PKG_NAME/$BIN_NAME" "$LAUNCHER"
+      ln -s "usr/bin/$PKG_NAME" "$APP_DIR/AppRun"
+      ln -s "usr/share/applications/$ICON_NAME.desktop" "$APP_DIR/$ICON_NAME.desktop"
+      ln -s "${ICON#"$APP_DIR/"}" "$APP_DIR/$ICON_NAME.png"
+      artifact="$OUT_DIR/SmartEQPresetSwitcher-$PKG_VERSION-x86_64.AppImage"
+      ARCH=x86_64 VERSION="$PKG_VERSION" appimagetool "$APP_DIR" "$artifact"
+      ;;
+  esac
+  [[ -s $artifact ]] || fail "Package not produced: $artifact"
+  printf 'Built %s\n' "$artifact"
+done

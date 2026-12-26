@@ -1,0 +1,80 @@
+import { Palette } from "std-widgets.slint";
+
+export global Studio {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in property <string> mono: "Consolas";
+    out property <color> canvas: dark ? #131415 : #dededb;
+    out property <color> panel: dark ? #1c1d1f : #f4f4f2;
+    out property <color> raised: dark ? #2c2d2f : #e8e8e5;
+    out property <color> inset: dark ? #111213 : #ffffff;
+    out property <color> stroke: dark ? #393a3c : #c6c7c4;
+    out property <color> ink: dark ? #f2f1e9 : #171819;
+    out property <color> muted: dark ? #a9aaac : #535455;
+    out property <color> accent: dark ? #ff762e : #b13f00;
+    out property <color> on-accent: dark ? #171819 : #ffffff;
+    out property <color> tint: dark ? #38291f : #f6e3d7;
+    out property <color> danger: dark ? #ff857a : #ae231b;
+    out property <color> warning: dark ? #ffb245 : #8f4c03;
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    in property <bool> quiet;
+    in property <bool> danger;
+    in property <bool> checked;
+    callback clicked();
+    private property <color> emphasis: root.danger ? Studio.danger : Studio.accent;
+    private property <bool> hover: hit.has-hover && root.enabled;
+    private property <bool> focused: keys.has-focus && root.enabled;
+    private property <bool> filled: root.primary && root.enabled;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: keys;
+    min-width: 66px;
+    preferred-width: max(66px, caption.preferred-width + 24px);
+    min-height: 30px;
+    preferred-height: 34px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 3px;
+    background: root.filled ? (hit.pressed ? root.emphasis.darker(14%) : root.hover ? root.emphasis.brighter(9%) : root.emphasis)
+        : root.checked ? Studio.tint : root.hover ? root.emphasis.with-alpha(hit.pressed ? 0.2 : 0.1)
+        : root.quiet ? transparent : Studio.raised;
+    border-width: root.focused ? 2px : 1px;
+    border-color: root.focused ? (root.filled ? Studio.ink : Studio.accent)
+        : root.hover || root.checked ? root.emphasis.with-alpha(0.62)
+        : root.filled || root.quiet ? transparent : Studio.stroke;
+    animate background, border-color { duration: 100ms; }
+    caption := Text {
+        x: 4px; width: parent.width - 8px;
+        y: hit.pressed && root.enabled ? 1px : 0px; height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Studio.muted.with-alpha(0.65) : root.filled ? Studio.on-accent
+            : root.checked || root.hover ? root.emphasis : root.quiet ? Studio.muted : Studio.ink;
+        font-size: 13px;
+        font-weight: root.primary || root.checked ? 700 : 550;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+}

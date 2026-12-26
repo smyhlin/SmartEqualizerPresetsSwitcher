@@ -1,0 +1,113 @@
+import { Studio } from "studio.slint";
+
+export struct ResponsePlot {
+    line: string,
+    points: [float],
+    summary: string,
+    partial: bool,
+}
+
+export global Analysis {
+    pure callback plot(string, float, float) -> ResponsePlot;
+}
+
+export component ResponseChart inherits Rectangle {
+    in property <string> content;
+    private property <ResponsePlot> curve: Analysis.plot(root.content, max(1, grid.width / 1px), max(1, grid.height / 1px));
+    private property <bool> available: curve.points.length > 0;
+    private property <bool> inspecting: root.available && probe.has-hover;
+    private property <int> index: round(clamp(probe.mouse-x / max(1px, grid.width), 0, 1) * (curve.points.length - 1));
+    private property <float> ratio: index / max(1, curve.points.length - 1);
+    private property <float> gain: root.available ? curve.points[index] : 0;
+    private property <int> hz: round(20 * Math.pow(1000, root.ratio));
+    background: Studio.inset;
+    border-radius: 2px;
+    border-width: 1px;
+    border-color: Studio.stroke;
+    min-width: 0px;
+    accessible-role: groupbox;
+    accessible-label: "Estimated frequency response, " + curve.summary + (curve.partial ? ", filters only" : "");
+
+    HorizontalLayout {
+        x: 15px; y: 6px; width: root.width - 30px; height: 26px;
+        spacing: 8px;
+        Text {
+            text: root.width >= 500px ? "FREQUENCY RESPONSE" : "EQ ESTIMATE";
+            font-size: 11px; font-weight: 700; letter-spacing: 1px; color: Studio.ink;
+            vertical-alignment: center;
+        }
+        if root.width >= 645px: Text {
+            text: "EST.  /  48 kHz"; font-family: Studio.mono; font-size: 12px; color: Studio.muted;
+            vertical-alignment: center;
+        }
+        Text {
+            min-width: 0px; horizontal-stretch: 1;
+            text: root.inspecting ? "\{root.hz} Hz    " + (root.gain > 0 ? "+" : "") + "\{round(root.gain * 10) / 10} dB"
+                : !root.available ? "" : root.curve.summary + (root.curve.partial ? "  ·  Filters only" : "");
+            color: root.inspecting ? Studio.accent : Studio.muted;
+            font-family: Studio.mono; font-size: 13px; font-weight: root.inspecting ? 700 : 500;
+            overflow: elide; horizontal-alignment: right; vertical-alignment: center;
+        }
+    }
+    grid := Rectangle {
+        x: 42px; y: 40px;
+        width: parent.width - 66px; height: max(1px, parent.height - 68px);
+        for db[i] in [12, 6, 0, -6, -12]: Rectangle {
+            x: 0px; y: round(i * grid.height / 4 / 1px) * 1px;
+            height: 1px; width: grid.width;
+            background: db == 0 ? Studio.muted.with-alpha(0.5) : Studio.stroke.with-alpha(0.72);
+            if grid.height >= 100px || mod(i, 2) == 0: Text {
+                x: -38px; y: -8px; height: 16px; width: 31px;
+                text: db == 0 ? "0 dB" : (db > 0 ? "+" : "") + db;
+                color: db == 0 ? Studio.ink : Studio.muted;
+                font-family: Studio.mono; font-size: 11px; vertical-alignment: center; horizontal-alignment: right;
+            }
+        }
+        for minor in [30, 40, 60, 70, 80, 90, 300, 400, 600, 700, 800, 900, 3000, 4000, 6000, 7000, 8000, 9000]: Rectangle {
+            x: grid.width * Math.ln(minor / 20) / Math.ln(1000); y: 0px;
+            width: 1px; height: grid.height;
+            background: Studio.stroke.with-alpha(0.26);
+        }
+        for tick[i] in [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]: Rectangle {
+            x: grid.width * Math.ln(tick / 20) / Math.ln(1000); y: 0px;
+            height: parent.height; width: 1px;
+            background: Studio.stroke.with-alpha(0.6);
+            if grid.width >= 365px || i == 0 || i == 2 || i == 4 || i == 6 || i == 9: Text {
+                x: -19px; y: grid.height + 4px; width: 39px; height: 16px;
+                text: tick >= 1000 ? "\{tick / 1000}k" : "\{tick}";
+                color: Studio.muted; font-family: Studio.mono; font-size: 11px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        if root.available: Path {
+            viewbox-width: grid.width / 1px; viewbox-height: grid.height / 1px;
+            commands: root.curve.line + " L\{grid.width / 1px} \{grid.height / 1px} L0 \{grid.height / 1px} Z";
+            fill: Studio.accent.with-alpha(0.065);
+        }
+        if root.available: Path {
+            // Slint insets a stroked viewbox by half its stroke on each edge.
+            x: -self.stroke-width / 2; y: -self.stroke-width / 2;
+            width: grid.width + self.stroke-width; height: grid.height + self.stroke-width;
+            viewbox-width: grid.width / 1px; viewbox-height: grid.height / 1px;
+            commands: root.curve.line;
+            stroke: Studio.accent; stroke-width: 2px;
+        }
+        if !root.available: Rectangle {
+            x: 0px; y: 0px; background: Studio.inset.with-alpha(0.82);
+            Text {
+                text: root.curve.summary; color: Studio.muted; font-size: 13px;
+                horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+            }
+        }
+        if root.inspecting: Rectangle {
+            x: grid.width * root.ratio; y: 0px; height: grid.height; width: 1px;
+            background: Studio.accent.with-alpha(0.65);
+            Rectangle {
+                x: -5px; y: grid.height * (12 - clamp(root.gain, -12, 12)) / 24 - 5px;
+                width: 11px; height: 11px; border-radius: 6px;
+                background: Studio.accent; border-width: 2px; border-color: Studio.inset;
+            }
+        }
+        probe := TouchArea { enabled: root.available; mouse-cursor: crosshair; }
+    }
+}

@@ -1,0 +1,221 @@
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { LibraryPane, Library, LibraryRow, LibraryGroup, LibraryPreset, LibraryAction } from "library.slint";
+import { DiscoverPane, Discover, DiscoveryRow } from "discover.slint";
+import { SettingsPane, Settings } from "settings.slint";
+import { Studio } from "studio.slint";
+import { Analysis, ResponsePlot } from "response.slint";
+
+export { Library, LibraryRow, LibraryGroup, LibraryPreset, LibraryAction, Discover, DiscoveryRow, Settings, Analysis, ResponsePlot, Studio }
+
+component NavigationItem inherits Rectangle {
+    in property <string> label;
+    in property <string> symbol;
+    in property <bool> selected;
+    callback navigate();
+    accessible-role: button;
+    accessible-label: root.label;
+    private property <bool> available: !Library.busy && !Settings.busy;
+    accessible-enabled: root.available;
+    accessible-action-default => { if root.available { root.navigate(); } }
+    background: nav-hit.has-hover ? Studio.raised : transparent;
+    border-width: keys.has-focus && !root.selected ? 1px : 0px;
+    border-color: Studio.muted;
+    if root.selected: Rectangle {
+        x: 6px; width: parent.width - 12px;
+        y: parent.height - 3px; height: 3px; background: Studio.accent;
+    }
+    HorizontalLayout {
+        alignment: center; spacing: 8px;
+        if root.width >= 100px: Rectangle {
+            width: 17px;
+            Path {
+                height: 17px; y: (parent.height - self.height) / 2;
+                viewbox-width: 24; viewbox-height: 24;
+                commands: root.symbol;
+                stroke-width: 1.6px;
+                stroke: root.selected ? Studio.accent : Studio.muted;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 14px;
+            font-weight: root.selected ? 700 : 550;
+            color: root.selected || nav-hit.has-hover ? Studio.ink : Studio.muted;
+            vertical-alignment: center;
+        }
+    }
+    keys := FocusScope {
+        enabled: root.available;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.navigate();
+                return accept;
+            }
+            reject
+        }
+    }
+    nav-hit := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.navigate(); }
+    }
+}
+
+component TopBar inherits Rectangle {
+    in-out property <int> page;
+    in property <string> backend;
+    private property <bool> compact: root.width < 730px;
+    private property <length> left: root.compact ? 10px : 20px;
+    private property <length> tab-width: root.compact ? min(96px, (root.width - 170px) / 4) : 114px;
+    background: Studio.panel;
+    logo := Image {
+        x: root.left; y: (parent.height - self.height) / 2;
+        width: root.compact ? 34px : 42px; height: self.width;
+        source: @image-url("../icons/icon.svg");
+    }
+    Text {
+        x: logo.x + logo.width + 9px;
+        text: "SmartEQ"; font-size: 20px; font-weight: 750;
+        color: Studio.ink; vertical-alignment: center;
+    }
+    tabs := Rectangle {
+        x: root.compact ? root.width - self.width - root.left : 184px;
+        y: (root.height - self.height) / 2;
+        width: root.tab-width * 4; height: root.height;
+        for item[index] in [
+            {label: "Library", icon: "M3 3 H10 V10 H3 Z M14 3 H21 V10 H14 Z M3 14 H10 V21 H3 Z M14 14 H21 V21 H14 Z"},
+            {label: "AutoEQ", icon: "M1 12 H5 L8 4 L12 20 L16 7 L19 12 H23"},
+            {label: "Settings", icon: "M2 6 H6 M11 6 H22 M2 18 H13 M18 18 H22 M6 6 A2.5 2.5 0 1 1 11 6 A2.5 2.5 0 1 1 6 6 M13 18 A2.5 2.5 0 1 1 18 18 A2.5 2.5 0 1 1 13 18"},
+            {label: "About", icon: "M12 2 A10 10 0 1 1 12 22 A10 10 0 1 1 12 2 M12 7 V9 M12 11 V17"}
+        ]: NavigationItem {
+            x: index * root.tab-width; width: root.tab-width - 4px;
+            label: item.label; symbol: item.icon;
+            selected: root.page == index;
+            navigate => { root.page = index; }
+        }
+    }
+    if root.width >= 890px && root.backend != "": Rectangle {
+        width: min(310px, root.width - tabs.x - tabs.width - 36px);
+        height: 32px; x: parent.width - self.width - root.left; y: (parent.height - self.height) / 2;
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Rectangle {
+                width: 16px;
+                Path {
+                    y: (parent.height - self.height) / 2; height: 16px;
+                    commands: "M1 4 H5 V0 H20 V22 H5 V18 H1 Z M10 7 H15 M10 12 H15 M10 17 H15";
+                    stroke-width: 1.4px; stroke: Studio.muted;
+                }
+            }
+            Text {
+                text: root.backend; color: Studio.muted; font-weight: 550;
+                font-size: 13px; overflow: elide; min-width: 0px; vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "SmartEQ Preset Switcher";
+    icon: @image-url("../icons/icon.png");
+    min-width: 520px;
+    min-height: 600px;
+    out property <length> launch-width: 1240px;
+    out property <length> launch-height: 866px;
+    preferred-width: root.launch-width;
+    preferred-height: root.launch-height;
+    background: Studio.canvas;
+    in-out property <int> page: 0;
+    in-out property <string> status: "Ready";
+    in-out property <string> selected-group <=> Library.group;
+    in-out property <string> backend-label;
+
+    VerticalLayout {
+        TopBar { height: 60px; page <=> root.page; backend: root.backend-label; }
+        Rectangle { height: 1px; background: Studio.stroke; }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            if root.page < 2: ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                viewport-width: self.visible-width;
+                viewport-height: max(self.visible-height, root.page == 0
+                    ? (root.width < Library.side-by-side ? 770px : 493px)
+                    : (root.width < 820px ? 850px : 493px));
+                Rectangle {
+                    width: parent.viewport-width;
+                    height: parent.viewport-height;
+                    if root.page == 0: LibraryPane {}
+                    if root.page == 1: DiscoverPane { target-group: root.selected-group; }
+                }
+            }
+            if root.page >= 2: SettingsPane { about: root.page == 3; }
+        }
+        Rectangle { height: 1px; background: Studio.stroke; }
+        Rectangle {
+            height: 34px;
+            background: status-hit.has-hover ? Studio.raised : Studio.panel;
+            HorizontalLayout {
+                padding-left: 18px; padding-right: 18px; spacing: 11px;
+                Text {
+                    min-width: 0px; horizontal-stretch: 1;
+                    color: root.status == "Ready" ? Studio.muted : Studio.ink;
+                    text: Library.busy || Settings.busy ? "Working…" : root.status;
+                    overflow: elide; vertical-alignment: center; font-size: 13px;
+                }
+                Text {
+                    text: Library.dirty ? "Unsaved edits" : "";
+                    color: Studio.warning; font-size: 12px; font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: Library.bypassed ? "EQ bypassed" : Library.active-label;
+                    max-width: 320px; min-width: 0px; overflow: elide;
+                    color: Library.bypassed ? Studio.warning : Studio.accent;
+                    font-size: 13px; font-weight: 650; vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 14px;
+                    Path {
+                        y: 13px; height: 14px; viewbox-width: 14; viewbox-height: 14;
+                        commands: "M2 9 L7 4 L12 9"; stroke: Studio.muted; stroke-width: 1.5px;
+                    }
+                }
+            }
+            status-keys := FocusScope {
+                accessible-role: button;
+                accessible-label: "Show full status: " + root.status;
+                accessible-action-default => { details.show(); }
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == Key.Space {
+                        details.show();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            Rectangle {
+                border-width: status-keys.has-focus ? 1px : 0px;
+                border-color: Studio.accent;
+                status-hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { status-keys.focus(); details.show(); }
+                }
+            }
+            details := PopupWindow {
+                x: 12px; y: -210px;
+                width: min(720px, root.width - 24px); height: 202px;
+                close-policy: close-on-click-outside;
+                Rectangle {
+                    background: Studio.panel;
+                    border-color: Studio.stroke; border-width: 1px; border-radius: 3px;
+                    VerticalLayout {
+                        padding: 15px; spacing: 10px;
+                        Text { text: "Status"; color: Studio.ink; font-weight: 700; font-size: 16px; }
+                        TextEdit { text: root.status + "\n" + root.backend-label + "\n" + (Library.bypassed ? "EQ bypassed" : Library.active-label); read-only: true; }
+                    }
+                }
+            }
+        }
+    }
+}

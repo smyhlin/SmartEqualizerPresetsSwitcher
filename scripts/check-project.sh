@@ -1,123 +1,80 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUN_NPM=1
-RUN_CARGO=1
-STRICT_SOURCE=0
-FAIL_LOCAL_GENERATED=0
-
+run_cargo=1
+strict_source=0
+fail_local=0
 for arg in "$@"; do
   case "$arg" in
-    --skip-npm) RUN_NPM=0 ;;
-    --skip-cargo) RUN_CARGO=0 ;;
-    --strict-source|--archive|--packaging) STRICT_SOURCE=1 ;;
-    --fail-local-generated|--clean-worktree) FAIL_LOCAL_GENERATED=1 ;;
+    --skip-cargo) run_cargo=0 ;;
+    --strict-source|--archive|--packaging) strict_source=1 ;;
+    --fail-local-generated|--clean-worktree) fail_local=1 ;;
     -h|--help)
-      cat <<USAGE
-Run project sanity checks.
+      cat <<'USAGE'
+Usage: scripts/check-project.sh [--skip-cargo] [--strict-source] [--fail-local-generated]
 
-Usage:
-  scripts/check-project.sh [--skip-npm] [--skip-cargo] [--strict-source] [--fail-local-generated]
-
-Options:
-  --skip-npm       Do not run npm run check.
-  --skip-cargo     Do not run cargo check.
-  --strict-source  Validate source/archive hygiene. In a git checkout this fails
-                   if generated directories are tracked. In an extracted dev tree
-                   it reports generated directories without failing.
-  --fail-local-generated
-                   With --strict-source, also fail if generated directories exist
-                   locally. Use only in a clean temporary packaging tree, not after
-                   npm ci or a build.
+  --skip-cargo            Check the source tree without a Rust toolchain.
+  --strict-source         Report local build outputs in addition to checking
+                          that generated directories are not tracked by Git.
+  --fail-local-generated  Reject local build outputs in a clean source archive.
 USAGE
-      exit 0
-      ;;
+      exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
-info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
-have() { command -v "$1" >/dev/null 2>&1; }
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
-cd "$ROOT_DIR"
+for file in Cargo.toml Cargo.lock build.rs \
+    src/{main,lib,desktop,library,discover,settings,response,state,commands,autoeq,linux_eq,autorun,tui,logging}.rs \
+    ui/{app,studio,library,discover,settings,response}.slint \
+    icons/icon.svg icons/icon.png icons/icon.ico LICENSE resources/scripts/install-apo.ps1 \
+    scripts/{bootstrap-linux,build-linux,build-arch-package,build-deb,build-windows-from-linux}.sh \
+    scripts/{bootstrap-windows,build-windows}.bat scripts/installer.nsi; do
+  [[ -s $file ]] || fail "Missing or empty source file: $file"
+done
 
-info "Checking shell scripts."
 for script in scripts/*.sh; do
   bash -n "$script"
 done
 
-info "Checking batch scripts are present."
-for script in scripts/*.bat; do
-  [[ -f "$script" ]] || fail "Missing Windows script: $script"
-done
-
-generated_paths=(node_modules .svelte-kit build src-tauri/target src-tauri/gen dist)
-
-if [[ "$STRICT_SOURCE" -eq 1 ]]; then
-  info "Checking source/archive hygiene."
-
-  if [[ -d .git ]] && have git; then
-    tracked_generated="$(git ls-files "${generated_paths[@]}" 2>/dev/null || true)"
-    if [[ -n "$tracked_generated" ]]; then
-      printf '%s\n' "$tracked_generated" >&2
-      fail "Generated paths are tracked by git. Remove them before packaging."
-    fi
-  else
-    info "No git metadata detected; checking local tree only."
+generated=(target dist)
+if [[ -e .git ]]; then
+  command -v git >/dev/null || fail 'Git is required to inspect this checkout.'
+  tracked="$(git ls-files -- "${generated[@]}")"
+  if [[ -n $tracked ]]; then
+    printf '%s\n' "$tracked" >&2
+    fail 'Generated files are tracked by Git.'
   fi
-
-  local_generated=()
-  for path in "${generated_paths[@]}"; do
-    if [[ -e "$path" ]]; then
-      local_generated+=("$path")
+fi
+if (( strict_source || fail_local )); then
+  for path in "${generated[@]}"; do
+    if [[ -e $path ]]; then
+      if (( fail_local )); then fail "Generated path in source archive: $path"; fi
+      printf 'Ignoring local build output: %s/\n' "$path"
     fi
   done
+fi
 
-  if (( ${#local_generated[@]} > 0 )); then
-    if [[ "$FAIL_LOCAL_GENERATED" -eq 1 ]]; then
-      printf '%s\n' "${local_generated[@]}" >&2
-      fail "Generated paths exist in the local tree. Remove them or package from a clean tree."
-    fi
-    info "Generated directories exist locally after bootstrap/build and are ignored in source-hygiene mode: ${local_generated[*]}"
-    info "Use --fail-local-generated only when checking a clean temporary packaging tree."
+# Restrict scans to maintained source, never dependencies or generated output.
+reject_matches() {
+  local message=$1
+  shift
+  if grep -rIn --exclude=check-project.sh "$@" src ui scripts resources build.rs Cargo.toml; then
+    fail "$message"
+  elif [[ $? != 1 ]]; then
+    fail 'Could not inspect project sources.'
   fi
-elif [[ -d .git ]] && have git; then
-  info "Checking for accidentally tracked generated directories."
-  tracked_generated="$(git ls-files "${generated_paths[@]}" 2>/dev/null || true)"
-  if [[ -n "$tracked_generated" ]]; then
-    printf '%s\n' "$tracked_generated" >&2
-    fail "Generated paths are tracked by git. Remove them from the repository."
-  fi
-else
-  info "Skipping generated-directory archive check in developer mode. Use --strict-source before packaging."
-fi
+}
+reject_matches 'Unfinished source markers found.' -E 'TODO|FIXME|todo!\(|unimplemented!\('
+# The repository URL still uses SmartEqualizerPresetsSwitcher. Only the old
+# product and configuration names are reserved for migration code.
+reject_matches 'Legacy name outside migration code.' --exclude=state.rs --exclude=autorun.rs \
+  -Ei 'SmartEqualizerAPO|smart_equalizer_apo|smart-equalizer-apo|Smart Equalizer APO'
 
-info "Checking for placeholder markers."
-if grep -RIn --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=src-tauri/target --exclude-dir=build --exclude-dir=.svelte-kit \
-  --exclude='check-project.sh' \
-  -E 'TODO|FIXME|todo!\(|unimplemented!\(' .; then
-  fail "Placeholder markers found. Resolve them or add a justified allowlist."
+if (( run_cargo )); then
+  command -v cargo >/dev/null || fail 'Cargo is required unless --skip-cargo is set.'
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" cargo check --locked
 fi
-
-info "Checking project rename consistency."
-if grep -RIn --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=src-tauri/target --exclude-dir=build --exclude-dir=.svelte-kit --exclude-dir=dist \
-  --exclude='check-project.sh' --exclude='state.rs' --exclude='autorun.rs' --exclude='README.md' --exclude='BUILDING.md' --exclude='TUI_AND_LINUX.md' \
-  -E 'SmartEqualizer|smartequalizer|smart_equalizer|smart-equalizer-apo|Smart Equalizer' .; then
-  fail "Legacy SmartEqualizer project name found outside the migration allowlist."
-fi
-
-if [[ "$RUN_NPM" -eq 1 ]]; then
-  have npm || fail "npm is required for npm checks."
-  info "Running npm check."
-  npm run check
-fi
-
-if [[ "$RUN_CARGO" -eq 1 ]]; then
-  have cargo || fail "cargo is required for Rust checks."
-  info "Running cargo check."
-  (cd src-tauri && cargo check)
-fi
-
-info "Project checks complete."
+printf 'Project checks complete.\n'

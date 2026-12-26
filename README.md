@@ -1,340 +1,80 @@
 # SmartEQPresetSwitcher
 
-SmartEQPresetSwitcher is a cross-platform EQ preset switcher for managing, editing, applying, importing, exporting, and backing up EQ presets. It is built with SvelteKit, TypeScript, Rust and Tauri 2.
+Manage equalizer presets on Windows and Linux with a native Rust and Slint desktop app. Switch presets from the library, the system tray or a terminal. Windows uses Equalizer APO; Linux exports compatible presets for PipeWire or manual use with other EQ tools.
 
-On Windows it integrates with Equalizer APO, can install or repair it, and can open the official Device Selector. On Linux it provides GUI, tray, TUI, boot-sync and Linux EQ export workflows for PipeWire-oriented systems.
+[Download the latest release](https://github.com/smyhlin/SmartEqualizerPresetsSwitcher/releases/latest) · Windows x64 (portable or installer) · Debian / Ubuntu amd64 · Arch Linux x86_64
 
----
-<img alt="GUI screenshot" src="assets/GUI.webp" />
+![SmartEQ library with a six-filter headphone preset and its frequency response](docs/images/library.png)
 
----
+## First preset
 
-<img alt="TUI screenshot" src="assets/tui.webp" />
+1. In **Library**, create a group for a listening setup, such as `Headphones`.
+2. Import a preset `.txt` file, create one in the editor, or open **AutoEQ** to find a headphone profile. Preview the profile and import it into your group.
+3. Select the preset and choose **Apply**. Selecting a row to edit it is different from activating it.
+4. Open **Settings → Audio backend** to check the output paths and finish setup for your platform. You can also start with the local library and set up audio later.
 
----
+Search and reorder groups and presets, move presets between groups, edit their text, attach convolution WAV files and export individual presets. **Settings → Startup & backup** controls sign-in startup and saves or restores the library as JSON. Restoring replaces the current library and settings, including the config path. Save a backup before restoring another one.
 
-<img alt="Tray screenshot" src="assets/tray.webp" />
+The editor and AutoEQ preview show an estimated frequency response. Move the pointer over the graph to inspect frequency and gain. Editing the preset updates the preview without applying it. **Filters only** means the estimate omits directives such as channel routing or convolution. The graph is not a measurement of your playback device. Choose **Hide graph** for more editing space.
 
----
+### Choosing an AutoEQ format
 
-## Release state
+**Auto** prefers parametric filters and falls back to GraphicEQ. Choose **ParametricEQ** for `Filter:` lines suitable for PipeWire's `param_eq` or Equalizer APO. Choose **GraphicEQ** when your target needs a frequency/gain curve. Linux can approximate a GraphicEQ curve with 31 parametric bands; the result is not an exact conversion.
 
-Current source version: `0.3.0`. This source tree is prepared for GitHub push and source packaging. Generated dependency/build folders are intentionally excluded from the archive.
-
-## What It Does
-
-- Organizes presets into groups with drag-and-drop ordering.
-- Applies presets from the main window, the system tray or the TUI.
-- Edits preset `.txt` files in-app and exports them back to disk.
-- Imports Equalizer APO preset files and convolution `.wav` files.
-- Keeps convolution file references synced and can reveal linked files with the native file manager.
-- Imports and exports full app-data backups as JSON.
-- Imports AutoEQ presets.
-- Stores readable local-timestamped logs and can open the logs folder directly from the app.
-- Supports launch-on-startup on Windows and Linux.
-- Supports a Linux headless boot-sync mode.
-- Exports active presets to Linux EQ files for PipeWire-oriented workflows.
-
-## Platform Scope
+![AutoEQ catalogue with headphone search and format selection](docs/images/autoeq.png)
 
 ### Windows x64
 
-- Main GUI and tray mode.
-- Equalizer APO install/reinstall helper.
-- Equalizer APO Device Selector launcher.
-- Per-user autorun through the Windows Run registry key.
-- NSIS installer build.
+Use **Settings → Audio backend** to install or reinstall Equalizer APO and open **Device Selector**. Enable processing on the device you actually use. If the current config directory is protected, choose **Use managed folder** to point APO at a writable folder. Installation and changes to the registry or protected files may require UAC approval. A matching `ConfigPath` confirms the folder, not that a device is processing audio.
 
 ### Linux x64
 
-- Main GUI and tray mode when a desktop is available.
-- TUI mode through `--tui`.
-- Headless boot-sync mode through `--boot-sync`.
-- Desktop autostart through `~/.config/autostart`.
-- User systemd boot-sync service through `~/.config/systemd/user`.
-- Linux EQ export files under `~/.config/SmartEQPresetSwitcher/linux-eq`.
-- Native Arch package, Debian package and optional AppImage build scripts.
+For system EQ, use PipeWire with its filter-chain module, WirePlumber and the PulseAudio bridge. **Apply** can restart user audio services and move streams to the **SmartEQPresetSwitcher EQ** sink, briefly interrupting playback. **Export ready** means files exist, not that audio is routed through them. Check your desktop sound settings and the [Linux setup and troubleshooting guide](docs/TUI_AND_LINUX.md#pipewire-setup).
 
-Equalizer APO itself is Windows-only. Linux support is implemented as compatibility/export tooling for compatible EQ preset syntax, not as a native Equalizer APO port.
+**Disable EQ** on Linux is a soft bypass. It clears the active selection and supplies a flat `Preamp: -0.1 dB` preset without removing the PipeWire configuration or disconnecting streams. Apply a preset to enable EQ again. Linux does not run Equalizer APO or emulate every APO directive.
 
-## Rename and Data Migration
+## Desktop and terminal
 
-The project was previously named `SmartEqualizerAPOPresetsManager`. Runtime folders, executable names, package names, desktop files and docs now use `SmartEQPresetSwitcher`.
-
-On first start, the app migrates the old per-user data folder when possible:
-
-```text
-SmartEqualizerAPO -> SmartEQPresetSwitcher
-```
-
-Existing managed config markers from the old app name are still recognized and replaced with the new `SmartEQPresetSwitcher` markers when the active config is rebuilt.
-
-
-
-## AutoEQ target variants
-
-AutoEQ import now supports target-aware variants instead of assuming GraphicEQ only:
-
-- **Auto target**: prefers ParametricEQ / `Filter:` output for Linux PipeWire/EasyEffects and Windows Equalizer APO/Peace, then falls back to GraphicEQ.
-- **ParametricEQ / Filter**: best for PipeWire filter-chain `param_eq`, EasyEffects-style PEQ workflows, Equalizer APO and Peace.
-- **GraphicEQ**: fallback for simple graphic equalizers and manual editing.
-
-This matters because AutoEq itself produces settings for many equalizer apps and says the user must apply them with the selected equalizer app. The app therefore should not hard-code one AutoEQ format forever.
-
-
-### Tray + Linux EQ behavior
-
-The GUI now starts with the tray enabled again. On KDE/Wayland/NVIDIA the launcher forces the GTK/WebKit process to X11/XWayland first; if a distro-specific tray problem appears, run:
+The installed Linux command is `smart-eq-preset-switcher`. A Cargo build produces `smart_eq_preset_switcher` (`smart_eq_preset_switcher.exe` on Windows). Use the appropriate executable with the same arguments:
 
 ```bash
-SMART_EQ_DISABLE_TRAY=1 smart-eq-preset-switcher --gui
-```
-
-Linux system EQ setup exports the active preset, generates a PipeWire filter-chain config, reloads the user audio services on Apply, and uses `pactl` to set/move streams to the generated EQ sink when available. Parametric AutoEQ presets are used directly. GraphicEQ-only presets are converted into a conservative 31-band parametric approximation so PipeWire `param_eq` can still load them.
-
-## EQ backend status
-
-The main window now has an **EQ backend** status button in the header. It tells the user whether the app is only managing presets locally or whether the OS audio backend is ready to consume the active preset.
-
-- Windows: reports Equalizer APO detection and whether APO `ConfigPath` points at the managed SmartEQPresetSwitcher config folder.
-- Linux: reports PipeWire / EasyEffects export readiness, the active export path, and the generated PipeWire filter-chain setup file.
-- Linux setup exports the active preset to `~/.config/SmartEQPresetSwitcher/linux-eq/active-equalizerapo.txt` and writes a PipeWire filter-chain snippet at `~/.config/pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf`.
-
-On Linux, system-wide EQ is not called "connected" unless the PipeWire setup file exists. The GUI opens a setup gate when the Linux backend is missing, while still allowing an explicit local-only bypass for first-run preset creation or troubleshooting. The Linux setup panel detects common package-manager families and can open a visible terminal with the matching PipeWire/WirePlumber install command. EasyEffects is optional GUI workflow guidance, not a required app-managed backend package. The setup action writes the user PipeWire filter-chain file and, when a valid parametric preset exists, runs `systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service`.
-
-## Runtime Layout
-
-### Windows
-
-```text
-%APPDATA%\SmartEQPresetSwitcher
-%APPDATA%\SmartEQPresetSwitcher\presets
-%APPDATA%\SmartEQPresetSwitcher\config
-```
-
-If Equalizer APO is still pointing at a protected config directory, the app prompts to move its `ConfigPath` to the writable app-managed folder. Changing `ConfigPath` or updating protected Equalizer APO files can trigger a Windows UAC prompt.
-
-### Linux
-
-```text
-~/.config/SmartEQPresetSwitcher
-~/.config/SmartEQPresetSwitcher/presets
-~/.config/SmartEQPresetSwitcher/config
-~/.config/SmartEQPresetSwitcher/linux-eq
-~/.config/pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf
-```
-
-## TUI Quick Start
-
-Interactive TUI:
-
-```bash
-smart_eq_preset_switcher --tui
-```
-
-Single command mode:
-
-```bash
-smart_eq_preset_switcher --tui list
-smart_eq_preset_switcher --tui apply MyGroup MyPreset
-smart_eq_preset_switcher --tui autorun status
-```
-
-Boot sync:
-
-```bash
-smart_eq_preset_switcher --boot-sync
-```
-
-Autorun CLI:
-
-```bash
-smart_eq_preset_switcher --autorun status
-smart_eq_preset_switcher --autorun enable
-smart_eq_preset_switcher --autorun disable
-```
-
-## Equalizer APO Setup
-
-Use the `Troubleshoot` button in the main window on Windows to:
-
-- Download and silently install Equalizer APO with the official `/S` installer.
-- Re-run the same install chain if the install needs repair.
-- Open the official Device Selector so playback and capture devices receive APO processing.
-
-On Linux these Windows-only actions are hidden from the main UI and return clear unsupported-platform errors if called directly.
-
-## Development
-
-Detailed build instructions are in [docs/BUILDING.md](docs/BUILDING.md). Linux runtime diagnostics are in [docs/TUI_AND_LINUX.md](docs/TUI_AND_LINUX.md).
-
-### Linux bootstrap and builds
-
-```bash
-scripts/bootstrap-linux.sh            # automatically installs build deps
-scripts/bootstrap-linux.sh --cross-windows  # also install cross-build deps (NSIS AUR, LLVM, etc.)
-scripts/build-linux.sh                # auto: Arch -> pacman, Debian -> deb
-scripts/build-linux.sh --arch         # native Arch package
-scripts/build-linux.sh --deb          # Debian package (via build-deb.sh)
-scripts/build-linux.sh --appimage
-scripts/build-linux.sh --windows      # cross-build Windows NSIS from Linux, best-effort
-scripts/build-linux.sh --all
-scripts/build-arch-package.sh         # direct Arch pacman builder
-scripts/build-deb.sh                  # direct Debian .deb builder
-scripts/build-windows-from-linux.sh   # direct Windows cross-build script
-```
-
-On Arch, use the default `scripts/build-linux.sh` or force `--arch`. The output
-is a native pacman package and can be installed with:
-
-```bash
-sudo pacman -U dist/arch/smart-eq-preset-switcher-*.pkg.tar.zst
-```
-
-`.deb` is for Debian/Ubuntu users, not for installing on Arch. The Arch package is generated through `tauri build --no-bundle` plus `makepkg`, not by manually tarring a package root, so the binary embeds production assets and `pacman -U` can validate the metadata.
-
-AppImage remains optional, but it uses Tauri/linuxdeploy and can fail on some distro/runtime
-combinations. On Arch the native `.pkg.tar.zst` path is preferred.
-
-On Arch, `rust` and `rustup` conflict. The bootstrap script keeps an existing
-Rust toolchain by default. Use `scripts/bootstrap-linux.sh --rust` if you use
-the repository `rust` package, or `scripts/bootstrap-linux.sh --rustup` if you
-want rustup.
-
-
-On KDE/Wayland, the installed Arch launcher forces conservative XWayland/WebKitGTK environment variables by default. Native Wayland can be tested with:
-
-```bash
-SMART_EQ_USE_WAYLAND=1 smart-eq-preset-switcher --gui
-```
-
-Expected Linux outputs:
-
-```text
-dist/arch/*.pkg.tar.zst                                # Arch pacman package
-dist/deb/*.deb                                         # Debian/Ubuntu package
-src-tauri/target/release/bundle/appimage/*.AppImage    # optional
-src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe  # optional Linux -> Windows NSIS
-```
-
-### Linux runtime diagnostics
-
-The app writes its own log file here:
-
-```bash
-cat ~/.config/SmartEQPresetSwitcher/logs/application.log
-```
-
-For desktop-launch or crash diagnostics on systemd desktops:
-
-```bash
-journalctl --user -b --grep='SmartEQPresetSwitcher|smart-eq-preset-switcher|smart_eq_preset_switcher' --no-pager
-journalctl -b _COMM=smart-eq-preset-switcher --no-pager
-coredumpctl list smart-eq-preset-switcher smart_eq_preset_switcher
-coredumpctl info smart-eq-preset-switcher
-```
-
-To run it in foreground and capture stderr/stdout:
-
-```bash
-smart-eq-preset-switcher --gui 2>&1 | tee /tmp/smarteq-run.log
-```
-
-A GTK/WebKit tray app can appear as multiple processes in KDE process dialogs. That is normal unless memory usage keeps climbing over time.
-
-
-### KDE/Wayland runtime note
-
-On Linux the app defaults to the X11/XWayland GTK backend for GUI launches because WebKitGTK/AppIndicator combinations can hit `Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display` on KDE/Wayland/NVIDIA setups. To explicitly test native Wayland:
-
-```bash
-SMART_EQ_USE_WAYLAND=1 smart-eq-preset-switcher --gui
-# or
-smart-eq-preset-switcher --wayland --gui
-```
-
-The normal GUI path initializes the tray on Linux. Start background/tray-only mode explicitly with:
-
-```bash
+smart-eq-preset-switcher --gui
 smart-eq-preset-switcher --tray
+smart-eq-preset-switcher --tui
+smart-eq-preset-switcher --tui list
+smart-eq-preset-switcher --tui apply Headphones "Studio pair"
+smart-eq-preset-switcher --tui disable
+smart-eq-preset-switcher --autorun status
+smart-eq-preset-switcher --boot-sync
 ```
 
-If a distro-specific AppIndicator issue appears, disable the tray for one launch with:
+Where supported, **Ctrl+Alt+E** toggles the main window. With a tray available, close the window to hide it and choose **Exit** from the tray to quit. See the [terminal and startup reference](docs/TUI_AND_LINUX.md) for headless use, autorun and diagnostics.
+
+## Data and upgrades
+
+The app uses `%APPDATA%\SmartEQPresetSwitcher` on Windows and `${XDG_CONFIG_HOME:-$HOME/.config}/SmartEQPresetSwitcher` on Linux. The default layout includes `presets.json`, `presets/`, `config/` and `logs/application.log`. Linux exports are in `linux-eq/`. View logs in **Settings → Logs**.
+
+The native app reuses existing SmartEQPresetSwitcher data. When the new directory does not exist, startup attempts to migrate the legacy `SmartEqualizerAPO` directory. Rebuilding the managed config also recognizes older managed block markers.
+
+## Build from source
+
+From the repository root with a current stable Rust toolchain and the [platform prerequisites](docs/BUILDING.md):
 
 ```bash
-SMART_EQ_DISABLE_TRAY=1 smart-eq-preset-switcher --gui
+cargo run --locked -- --gui
+cargo run --locked -- --tui list
+cargo build --release --locked
 ```
 
+Cargo builds the Slint UI and Rust code together. The executable is under `target/release/`. For installers and packages, see [Building and packaging](docs/BUILDING.md).
 
-### Windows installer from Linux
-
-Windows installers are best built on Windows, but the Linux build flow can now cross-build an **NSIS** installer as a best-effort path:
-
-```bash
-scripts/build-linux.sh --windows
-# or directly
-scripts/build-windows-from-linux.sh
-```
-
-This path uses `cargo-xwin` and the MSVC Rust target. It needs `rustup`, `cargo-xwin`, NSIS, LLVM/LLD and `llvm-rc`. On Arch, `nsis` is in the AUR (`paru -S nsis`); official packages (`llvm lld clang`) come from `pacman`. MSI/WiX installers still require Windows; Linux cross-build is NSIS-only.
-
-Expected output:
-
-```text
-src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-```
-
-### Windows bootstrap and build
-
-```bat
-scripts\bootstrap-windows.bat
-scripts\build-windows.bat
-```
-
-Expected Windows output:
-
-```text
-src-tauri\target\release\bundle\nsis\*.exe
-```
-
-### Direct commands
-
-```bash
-npm ci
-npm run check
-npm run check:project
-npm run tauri -- dev
-npm run tauri -- build
-```
-
-## Important Docs
-
-- [Building and bootstrapping](docs/BUILDING.md)
-- [TUI, headless mode and Linux EQ support](docs/TUI_AND_LINUX.md)
-
-## Repository Hygiene
-
-Committed on purpose:
-
-- Application source code
-- `package-lock.json`
-- `src-tauri/Cargo.lock`
-- Tauri icon assets in `src-tauri/icons/`
-- Bootstrap/build scripts
-- Documentation
-
-Ignored on purpose:
-
-- `node_modules/`
-- `.svelte-kit/`
-- `build/`
-- `src-tauri/gen/`
-- `src-tauri/target/`
-- `.cargo-target/`
-- `dist/`
-
-This repository is prepared for source upload, not binary distribution.
+| Target | Build command | Package |
+| --- | --- | --- |
+| Arch Linux | `scripts/build-linux.sh --arch` | `dist/arch/*.pkg.tar.zst` |
+| Debian / Ubuntu | `scripts/build-linux.sh --deb` | `dist/deb/*.deb` |
+| Linux AppImage (optional) | `scripts/build-linux.sh --appimage` | `dist/appimage/*.AppImage` |
+| Windows NSIS | `scripts\build-windows.bat` | `dist/nsis/*.exe` |
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE).

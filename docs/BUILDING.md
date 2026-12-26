@@ -1,425 +1,103 @@
-# Building and Bootstrapping
+# Building and packaging
 
-SmartEQPresetSwitcher is a Tauri 2, SvelteKit, TypeScript and Rust desktop app. It supports Windows x64 and Linux x64 builds.
+Run commands from the repository root. SmartEQPresetSwitcher is a single Rust package for Windows x64 and Linux x86_64. Cargo reads `Cargo.toml` and `Cargo.lock`; `build.rs` compiles `ui/app.slint` and its imports into the application. Slint uses the winit backend and software rendering. No separate frontend build or development server is required.
 
-## Clean source rule
+## Build an executable
 
-Do not commit generated dependency/build folders:
-
-- `node_modules/`
-- `.svelte-kit/`
-- `build/`
-- `src-tauri/target/`
-- `dist/`
-
-Use `package-lock.json` and `src-tauri/Cargo.lock` as the reproducible dependency anchors.
-
-## Naming convention
-
-Current product name: `SmartEQPresetSwitcher`.
-
-Current executable and Rust crate stem: `smart_eq_preset_switcher`.
-
-Current Linux package/binary alias: `smart-eq-preset-switcher`.
-
-The older `SmartEqualizerAPOPresetsManager` name is only allowed in migration compatibility code.
-
-## Linux x64 bootstrap
-
-Supported bootstrap targets:
-
-- Arch Linux x86_64 with `pacman`
-- Debian or Ubuntu x86_64 with `apt-get`
-
-Run:
+Install a current stable Rust toolchain with Cargo and the native toolchain for your host (see below). The first build needs access to the locked dependencies.
 
 ```bash
-scripts/bootstrap-linux.sh
+cargo check --locked
+cargo run --locked -- --gui
+cargo run --locked -- --tui list
+cargo build --release --locked
 ```
 
-Useful flags:
+Cargo passes arguments after `--` to the app. Debug builds go under `target/debug/`. A native release build produces `target/release/smart_eq_preset_switcher` on Linux or `target\release\smart_eq_preset_switcher.exe` on Windows. Builds with an explicit target triple use `target/<triple>/release/`. These executables are not installers.
+
+The Windows and Linux release builds prioritize executable size with `opt-level = "z"`, whole-program LTO, one codegen unit and stripped symbols. Release builds abort on panic. Use a debug build for troubleshooting. The Windows installer compresses its payload with LZMA; the standalone executable is not packed.
+
+## Linux
+
+Use a C/C++ build toolchain, `pkg-config` and Rust. For desktop use, provide a working Wayland or X11 session, system fonts and a desktop portal with a file chooser. Tray integration uses the session bus and a StatusNotifier host. PipeWire is for [audio integration](TUI_AND_LINUX.md#pipewire-setup), not a prerequisite for editing the library.
+
+### Bootstrap
+
+The bootstrap script supports Arch with `pacman` and Debian/Ubuntu with `apt-get`. Start with the check-only form to inspect prerequisites without installing packages. Run the second command if you want the script to install missing build dependencies.
 
 ```bash
 scripts/bootstrap-linux.sh --no-install
-scripts/bootstrap-linux.sh --skip-check
-scripts/bootstrap-linux.sh --skip-npm
-scripts/bootstrap-linux.sh --rust
-scripts/bootstrap-linux.sh --rustup
+scripts/bootstrap-linux.sh
 ```
 
-### Arch Rust provider note
+Run scripts as a normal user. System package installation can require elevated privileges; `makepkg` must not run as root. On Arch, the `rust` and `rustup` packages conflict. Keep your existing provider. Use `--rust` or `--rustup` with the bootstrap script only when selecting one explicitly. A system Rust toolchain is sufficient for native builds.
 
-Arch Linux has two common Rust providers:
+### Packages
 
-- `rust`, the repository Rust toolchain package.
-- `rustup`, the Rust toolchain manager package.
+`scripts/build-linux.sh` selects Arch packaging on Arch and Debian packaging on Debian/Ubuntu. To choose a specific output, run **one** of these commands with the corresponding packaging tools installed:
 
-These packages conflict with each other. The bootstrap script runs in `auto` mode by default:
+| Command | Tool | Output |
+| --- | --- | --- |
+| `scripts/build-linux.sh --arch` | `makepkg` | `dist/arch/*.pkg.tar.zst` |
+| `scripts/build-linux.sh --deb` | `dpkg-deb` | `dist/deb/*.deb` |
+| `scripts/build-linux.sh --appimage` | `appimagetool` | `dist/appimage/*.AppImage` |
+| `scripts/build-linux.sh --all` | `dpkg-deb` and `appimagetool` | Debian package and AppImage |
 
-- If `rustc` and `cargo` already exist, it keeps the existing toolchain.
-- If `rustup` already exists, it keeps rustup and ensures the stable toolchain is installed.
-- If neither provider exists, it installs `rustup` by default.
-- If the Arch `rust` package is installed but `rustc` or `cargo` are missing from `PATH`, it does **not** try to install `rustup`; it prints a PATH/toolchain warning instead.
+The native package builders are also available directly as `scripts/build-arch-package.sh` and `scripts/build-deb.sh`. The installed launcher is `/usr/bin/smart-eq-preset-switcher`; the executable lives under `/usr/lib/smart-eq-preset-switcher/`. The launcher does not require a particular display protocol.
 
-Use this when you explicitly want repository Rust:
-
-```bash
-scripts/bootstrap-linux.sh --rust
-```
-
-Use this when you explicitly want rustup:
-
-```bash
-scripts/bootstrap-linux.sh --rustup
-```
-
-If pacman reports `rustup and rust are in conflict`, keep one provider only. For an existing Arch `rust` install, rerun:
-
-```bash
-scripts/bootstrap-linux.sh --rust
-```
-
-The script installs or verifies:
-
-- Node.js and npm
-- Rust stable toolchain
-- WebKitGTK 4.1 development packages
-- GTK3
-- AppIndicator/Ayatana indicator support
-- librsvg
-- libxdo/xdotool support
-- tar and zstd for packaging
-- FUSE compatibility package when available, useful for AppImage workflows
-
-For Windows cross-build support, add `--cross-windows`:
-
-```bash
-scripts/bootstrap-linux.sh --cross-windows
-```
-
-This additionally installs LLVM, LLD, clang, NSIS (from AUR on Arch via `yay`), the
-`x86_64-pc-windows-msvc` Rust target, and `cargo-xwin`. The cross-build scripts
-(`build-windows-from-linux.sh`, `build-linux.sh --windows`) pass this flag
-automatically, so you do not need to specify it manually.
-
-## Linux builds
-
-The default Linux build now auto-selects the correct package target for the host distro:
-
-- Arch/pacman systems build an Arch package: `dist/arch/*.pkg.tar.zst`
-- Debian/Ubuntu systems build a Debian package: `dist/deb/*.deb`
-- Unknown Linux systems fall back to AppImage.
-
-Run:
-
-```bash
-scripts/build-linux.sh
-```
-
-Useful flags:
-
-```bash
-scripts/build-linux.sh --auto
-scripts/build-linux.sh --arch
-scripts/build-linux.sh --deb
-scripts/build-linux.sh --appimage
-scripts/build-linux.sh --windows
-scripts/build-linux.sh --all
-scripts/build-linux.sh --clean
-scripts/build-linux.sh --skip-bootstrap
-scripts/build-linux.sh --skip-check
-```
-
-### Arch output
-
-On Arch, use the default auto mode or force Arch packaging:
-
-```bash
-scripts/build-linux.sh
-scripts/build-linux.sh --arch
-npm run build:linux
-npm run build:linux:arch
-```
-
-Expected Arch output:
-
-```text
-dist/arch/smart-eq-preset-switcher-<version>-1-x86_64.pkg.tar.zst
-```
-
-Install it with pacman:
+**Arch:** prefer the native package. The builder stages the Cargo release executable and desktop assets, then lets `makepkg` generate pacman metadata. Install the newly built package with `pacman -U`:
 
 ```bash
 sudo pacman -U dist/arch/smart-eq-preset-switcher-*.pkg.tar.zst
 ```
 
-The Arch package script builds the Tauri release binary with `tauri build --no-bundle`, so production frontend assets are embedded from `build.frontendDist` without invoking AppImage/linuxdeploy. It then uses `makepkg` to produce a real pacman package and does not hand-roll package metadata.
-
-### Debian output
-
-Debian packages are useful for Debian/Ubuntu users, not for installing on Arch. To build a proper `.deb`:
+**Debian/Ubuntu:** install the local package through APT to resolve dependencies:
 
 ```bash
-scripts/build-linux.sh --deb
-# or directly
-scripts/build-deb.sh
-npm run build:deb
-npm run build:linux:deb
+sudo apt install ./dist/deb/*.deb
 ```
 
-The Debian package builder mirrors the Arch builder: it produces the Tauri release binary with `tauri build --no-bundle`, then wraps it with `dpkg-deb` including a launcher wrapper, desktop file, icon, license, and proper `DEBIAN/control` metadata. Unlike the basic Tauri deb bundler, it handles Wayland/X11 fallback and provides the `smart-eq-preset-switcher` command.
+If several versions are present, replace the glob with the exact file you want to install.
 
-On Arch, building `.deb` requires `dpkg-deb` from the `dpkg` package — install it only if you intentionally need to produce Debian packages on Arch.
+**AppImage:** this output is optional. Put `appimagetool` on `PATH` before using `--appimage` or `--all`; bootstrap does not download it. A successful Cargo build alone does not supply the packaging tool.
 
+## Windows
 
-### KDE/Wayland runtime note
+### Native NSIS installer
 
-The Arch package installs `/usr/bin/smart-eq-preset-switcher` as a small launcher wrapper. By default it forces conservative XWayland/X11 WebKitGTK settings before the real binary starts:
-
-```bash
-GDK_BACKEND=x11
-WINIT_UNIX_BACKEND=x11
-GDK_RENDERING=image
-WEBKIT_DISABLE_DMABUF_RENDERER=1
-WEBKIT_DISABLE_COMPOSITING_MODE=1
-```
-
-This avoids the KDE/Wayland/WebKitGTK `Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display` failure seen on some NVIDIA setups. Native Wayland remains opt-in for testing:
-
-```bash
-SMART_EQ_USE_WAYLAND=1 smart-eq-preset-switcher --gui
-```
-
-### AppImage output
-
-AppImage is optional:
-
-```bash
-scripts/build-linux.sh --appimage
-npm run build:linux:appimage
-```
-
-AppImage bundling depends on Tauri/linuxdeploy and can fail on some distro/runtime combinations even after the Rust application itself compiled correctly. On Arch, prefer the native pacman package:
-
-```bash
-scripts/build-linux.sh --arch
-```
-
-## Arch package build
-
-Run:
-
-```bash
-scripts/build-arch-package.sh
-```
-
-Useful flags:
-
-```bash
-scripts/build-arch-package.sh --clean
-scripts/build-arch-package.sh --skip-bootstrap
-scripts/build-arch-package.sh --skip-check
-```
-
-Expected output:
-
-```text
-dist/arch/smart-eq-preset-switcher-<version>-1-x86_64.pkg.tar.zst
-```
-
-The Arch package script builds the release binary through `tauri build --no-bundle`, prepares a temporary `makepkg` workspace, writes a generated `PKGBUILD`, installs a launcher wrapper, the desktop file, icon, license and binary through `package()`, and lets `makepkg` create valid pacman package metadata.
-
-
-## Windows NSIS cross-build from Linux
-
-Prefer building Windows installers on Windows or CI. Tauri supports cross-compiling Windows apps from Linux/macOS with caveats, and the documented cross-host path is **NSIS only**; MSI/WiX installers must be created on Windows.
-
-Run from Linux:
-
-```bash
-scripts/build-linux.sh --windows
-# or directly
-scripts/build-windows-from-linux.sh
-npm run build:windows:linux
-```
-
-Useful flags:
-
-```bash
-scripts/build-windows-from-linux.sh --clean
-scripts/build-windows-from-linux.sh --skip-bootstrap
-scripts/build-windows-from-linux.sh --skip-check
-scripts/build-windows-from-linux.sh --no-install
-scripts/build-windows-from-linux.sh --target=x86_64-pc-windows-msvc
-```
-
-Required Linux-side tools:
-
-- `rustup` with `x86_64-pc-windows-msvc`
-- `cargo-xwin`
-- `makensis`
-- `llvm-rc`
-- `lld-link`
-
-On Arch, the script can install official system tools with:
-
-```bash
-sudo pacman -S --needed llvm lld clang
-```
-
-**Note:** `makensis` (NSIS) is in the AUR. Install it with an AUR helper:
-
-```bash
-paru -S nsis   # or yay -S nsis
-```
-
-On Debian/Ubuntu, the script can install:
-
-```bash
-sudo apt install nsis llvm lld clang
-```
-
-The script installs `cargo-xwin` with Cargo if it is missing, then runs:
-
-```bash
-npm run tauri -- build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
-```
-
-Expected output:
-
-```text
-src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-```
-
-## Windows x64 bootstrap
-
-The script runs from a regular Command Prompt or Windows Terminal. It
-automatically installs everything through `winget` when available:
-
-- Node.js LTS
-- Rustup
-- Microsoft Edge WebView2 Runtime
-- Visual Studio 2022 Build Tools (with C++ workload)
-
-If `cl.exe` is still not on `PATH` after installation, the script attempts to add the
-C++ workload via the Visual Studio Installer automatically. After all automated steps,
-open a **Developer Command Prompt for VS 2022** from the Start Menu and rerun the script
-if MSVC is still missing.
-
-Run:
-
-```bat
-scripts\bootstrap-windows.bat
-```
-
-Useful flags:
+Use stable Rust for `x86_64-pc-windows-msvc`, Visual Studio Build Tools with the C++ desktop workload and Windows SDK, and NSIS (`makensis`) for packaging. The SDK resource compiler embeds `icons/icon.ico`. Run from an x64 Developer Command Prompt so the compiler, linker and SDK tools are on `PATH`.
 
 ```bat
 scripts\bootstrap-windows.bat --no-install
-scripts\bootstrap-windows.bat --skip-check
-scripts\bootstrap-windows.bat --skip-npm
 ```
 
-The script also ensures the `x86_64-pc-windows-msvc` Rust target is installed.
-
-After installing Node.js or Rustup, reopen the terminal if commands are still missing from `PATH`.
-
-## Windows NSIS installer build
-
-Run:
+To set up missing prerequisites and build the installer:
 
 ```bat
+scripts\bootstrap-windows.bat
 scripts\build-windows.bat
 ```
 
-Useful flags:
+Reopen the Developer Command Prompt if newly installed tools are not yet on `PATH`. The builder packages the Cargo release executable using `scripts/installer.nsi` and writes `dist\nsis\*.exe`. Equalizer APO is configured separately from the app's **Settings → Audio backend** page.
 
-```bat
-scripts\build-windows.bat --clean
-scripts\build-windows.bat --skip-bootstrap
-scripts\build-windows.bat --skip-check
-```
+### Cross-build NSIS from Linux
 
-Before building, the script verifies:
-
-- Node.js, cargo, rustc are available
-- `cl.exe` (MSVC) is on PATH — fails with a clear error if not, to prevent cryptic build failures
-- `x86_64-pc-windows-msvc` Rust target is installed — installs it automatically if missing
-- makensis availability (warns only; Tauri bundles NSIS on Windows)
-
-Expected output:
-
-```text
-src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\*.exe
-```
-
-If MSVC is not on `PATH`, run from a **Developer Command Prompt for VS 2022**.
-
-## Project checks
-
-Run the full project sanity check script:
+Prefer a native Windows build for release testing. The Linux cross-build requires `rustup` with the `x86_64-pc-windows-msvc` target, `cargo-xwin`, LLVM/Clang, LLD, the LLVM resource compiler and NSIS. The first cross-build may download Windows SDK and MSVC components. Allow for network access and review the applicable license terms.
 
 ```bash
-scripts/check-project.sh
+scripts/bootstrap-linux.sh --cross-windows
+scripts/build-linux.sh --windows
 ```
 
-Useful flags:
+The direct builder is `scripts/build-windows-from-linux.sh`. The cross-compiled executable goes under `target/x86_64-pc-windows-msvc/release/`; the packaged installer goes to `dist/nsis/*.exe`, just as on Windows. Cross-compilation does not exercise Windows installation, UAC or audio devices.
+
+## Checks and source layout
 
 ```bash
-scripts/check-project.sh --skip-npm
-scripts/check-project.sh --skip-cargo
-scripts/check-project.sh --strict-source --skip-npm --skip-cargo
-scripts/check-project.sh --strict-source --fail-local-generated --skip-npm --skip-cargo
+cargo test --locked
+scripts/check-project.sh --strict-source
 ```
 
-It validates shell script syntax, verifies Windows batch scripts are present, scans for placeholder markers and runs npm/Rust checks when available.
+Use `scripts/check-project.sh --skip-cargo` for script and source checks without compiling the Rust code. This does not replace a Cargo check. For packaging, inspect the output for the selected target and try the installed `--tui list` and `--gui` modes on that platform.
 
-Generated folders such as `node_modules`, `.svelte-kit`, `build`, `dist` and `src-tauri/target` are normal after bootstrap/build commands.
-
-Use `--strict-source` during normal development and after `npm ci`. It validates source/archive hygiene, fails if generated folders are tracked by git, and only reports local generated folders without failing.
-
-Use `--strict-source --fail-local-generated` only in a clean temporary packaging tree, right before producing a source archive. That mode intentionally fails if local generated folders exist.
-
-## npm aliases
-
-The same workflows are also exposed through `package.json`:
-
-```bash
-npm run bootstrap:linux
-npm run build:linux
-npm run build:linux:deb
-npm run build:linux:appimage
-npm run build:linux:all
-npm run build:linux:arch
-npm run build:linux:windows
-npm run build:windows:linux
-npm run build:arch
-npm run build:deb
-npm run check:project
-npm run check:source
-npm run check:clean-source
-```
-
-`check:source` is safe after `npm ci`. `check:clean-source` is intentionally strict and should be used only before packaging from a clean tree.
-
-On Windows:
-
-```bat
-npm run bootstrap:windows
-npm run build:windows
-```
-
-## Direct Tauri commands
-
-For manual work:
-
-```bash
-npm ci
-npm run check
-npm run tauri -- dev
-npm run tauri -- build --bundles deb
-npm run tauri -- build --bundles appimage
-npm run tauri -- build --bundles nsis
-```
-
-Use platform-native builds. Build Linux bundles on Linux and Windows installers on Windows.
+Keep `Cargo.lock`, `build.rs`, `src/`, `ui/`, `icons/`, `resources/` and `scripts/` with the source. Do not commit `target/` or `dist/`. The Cargo package name is `smart_eq_preset_switcher`; use `SmartEQPresetSwitcher` for the product and data directory and `smart-eq-preset-switcher` for the Linux package and launcher.

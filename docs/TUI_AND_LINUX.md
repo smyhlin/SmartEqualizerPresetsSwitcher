@@ -1,246 +1,121 @@
-# TUI, Headless Mode and Linux EQ Support
+# Terminal, startup and Linux audio
 
-## TUI mode
+The examples use `smart-eq-preset-switcher`, the installed Linux command. For a release build, substitute `./target/release/smart_eq_preset_switcher` or `target\release\smart_eq_preset_switcher.exe` on Windows. Run as your normal user so the app sees your library, audio session and startup settings.
 
-The TUI is intended for systems without a desktop session, SSH usage, recovery work and quick preset changes.
+## Terminal commands
 
-Start interactive mode:
-
-```bash
-smart_eq_preset_switcher --tui
-```
-
-Run one command and exit:
+`--tui` starts a command prompt without opening a desktop window. Supply a command after `--tui` to run it once and exit. The interactive prompt splits input on whitespace. For names or paths containing spaces, use single-command mode and let your shell handle quoting:
 
 ```bash
-smart_eq_preset_switcher --tui list
-smart_eq_preset_switcher --tui apply MyGroup MyPreset
-smart_eq_preset_switcher --tui autorun status
+smart-eq-preset-switcher --tui
+smart-eq-preset-switcher --tui list
+smart-eq-preset-switcher --tui presets "Desk headphones"
+smart-eq-preset-switcher --tui apply "Desk headphones" "Studio pair"
+smart-eq-preset-switcher --tui disable
 ```
 
-Available commands:
+| Command | Effect |
+| --- | --- |
+| `help` | Show command help. |
+| `list` or `ls` | Show groups, presets and active selections. |
+| `groups` | List group names. |
+| `presets <group>` | List presets in a group. |
+| `create-group <name>` | Add a group. |
+| `create-preset <group> <name>` | Create an empty preset. |
+| `import <group> <file> [files...]` | Import one or more preset files. |
+| `apply <group> <preset>` | Activate the named preset. |
+| `disable` | Bypass EQ. Apply a preset to re-enable it. |
+| `config <path>` | Set the backend config directory, not the library location. |
+| `autorun status`, `autorun enable`, `autorun disable` | Query or change startup for the current user. |
+| `linux-status` or `status` | **Write** Linux exports for the current selection. This is not a read-only routing check. |
+| `quit` or `exit` | Leave the interactive prompt. |
 
-```text
-help
-list | ls
-groups
-presets <group>
-apply <group> <preset>
-create-group <name>
-create-preset <group> <name>
-import <group> <file> [files...]
-config <path>
-autorun status
-autorun enable
-autorun disable
-linux-status | status
-quit | exit
-```
+## Desktop and startup
 
-## Boot sync mode
+Use `--gui` to open the main window and `--tray` to request a background launch. A tray requires desktop support. Where the system allows global shortcut registration, **Ctrl+Alt+E** toggles the window. Some Wayland sessions restrict global shortcuts. Use the tray or launch with `--gui` if the shortcut is unavailable.
 
-Boot sync updates the active preset output without opening a GUI or waiting for user input:
+`--boot-sync` refreshes the saved configuration without opening a window or prompting for input. It is a one-shot operation, not an audio daemon. `--autorun` is also available directly:
 
 ```bash
-smart_eq_preset_switcher --boot-sync
+smart-eq-preset-switcher --boot-sync
+smart-eq-preset-switcher --autorun status
+smart-eq-preset-switcher --autorun enable
+smart-eq-preset-switcher --autorun disable
 ```
 
-This is used by the Linux systemd user service created by autorun.
+Enable autorun from the installation you intend to keep: startup entries refer to the executable path. Windows uses the current user's Run registry key. Linux uses two separate entries under the user config directory (normally `~/.config`, or `$XDG_CONFIG_HOME` when set):
 
-## Autorun commands
+- `autostart/smart-eq-preset-switcher.desktop` requests tray mode at desktop login.
+- `systemd/user/smart-eq-preset-switcher.service` runs `--boot-sync` through the user service manager.
+
+On Linux, enabling autorun also attempts `loginctl enable-linger` so the user manager can start before login. System policy may prevent this. Lingering is an account setting shared by other services; disabling the app's autorun does not turn it off. Inspect startup separately from audio routing:
 
 ```bash
-smart_eq_preset_switcher --autorun status
-smart_eq_preset_switcher --autorun enable
-smart_eq_preset_switcher --autorun disable
+systemctl --user is-enabled smart-eq-preset-switcher.service
+journalctl --user -b -u smart-eq-preset-switcher.service --no-pager
+loginctl show-user "$USER" -p Linger
 ```
 
-On Windows this writes a per-user Run registry entry. On Linux it writes both:
+## PipeWire setup
 
-```text
-~/.config/autostart/smart-eq-preset-switcher.desktop
-~/.config/systemd/user/smart-eq-preset-switcher.service
-```
+Linux support exports compatible preset syntax, not a complete Equalizer APO implementation. For system EQ you need PipeWire with `libpipewire-module-filter-chain` and the builtin `param_eq` filter, a session manager such as WirePlumber, and `pipewire-pulse` plus `pactl` for automatic routing. EasyEffects is optional for manual workflows. Windows installation and Device Selector controls do not apply to Linux.
 
-The Linux path also attempts to enable user lingering through `loginctl enable-linger` so boot sync can run before a graphical login when the system supports it.
+1. Open **Settings → Audio backend**. Check the detected tools and services. Review the suggested package command before running it yourself; the app need not run as root.
+2. Use a preset with parametric `Filter:` lines if available. For a GraphicEQ-only preset, the app approximates the curve with a 31-band parametric EQ. Other directives, including convolution, are not automatically translated into PipeWire effects.
+3. In **Library**, select the preset and choose **Apply**. Use **Refresh exports** in Settings to regenerate files without requesting a service restart. Use the setup or restart action to load the filter chain.
+4. Check the **SmartEQPresetSwitcher EQ** output in your desktop sound settings. If a player continues using hardware directly, choose the EQ output for that stream as well.
 
-
-
-## AutoEQ target variants
-
-AutoEQ import now supports target-aware variants instead of assuming GraphicEQ only:
-
-- **Auto target**: prefers ParametricEQ / `Filter:` output for Linux PipeWire/EasyEffects and Windows Equalizer APO/Peace, then falls back to GraphicEQ.
-- **ParametricEQ / Filter**: best for PipeWire filter-chain `param_eq`, EasyEffects-style PEQ workflows, Equalizer APO and Peace.
-- **GraphicEQ**: fallback for simple graphic equalizers and manual editing.
-
-This matters because AutoEq itself produces settings for many equalizer apps and says the user must apply them with the selected equalizer app. The app therefore should not hard-code one AutoEQ format forever.
-
-## EQ backend status and Linux setup
-
-The GUI exposes an **EQ backend** status panel. On Linux this panel is intentionally honest:
-
-- `System EQ not connected` means a preset is active in SmartEQPresetSwitcher, but no Linux system EQ export/setup file exists yet.
-- `Linux EQ export ready` means the active preset has been exported and a PipeWire filter-chain snippet exists.
-- The setup action exports the active preset and writes:
-  - `~/.config/SmartEQPresetSwitcher/linux-eq/active-equalizerapo.txt`
-  - `~/.config/SmartEQPresetSwitcher/linux-eq/active-parametric-eq.txt`
-  - `~/.config/pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf`
-
-The generated PipeWire setup uses `libpipewire-module-filter-chain` with the builtin `param_eq` filter and points it at the active Equalizer APO / AutoEQ-style preset file. After first setup, the user may need to restart the PipeWire user services or log out/in, then select or route audio to the generated SmartEQPresetSwitcher EQ sink/source.
-
-EasyEffects remains the recommended GUI EQ workflow when the user wants interactive Linux effects instead of a generated PipeWire filter-chain snippet. The GUI setup panel shows distro-specific install commands for Arch/pacman, Debian/apt, Fedora/dnf and openSUSE/zypper style systems. It can restart the current user PipeWire services after writing the config, but it does not run privileged package-manager commands automatically.
-
-## Linux EQ export files
-
-The Linux export path is:
-
-```text
-~/.config/SmartEQPresetSwitcher/linux-eq/
-```
-
-Generated files:
-
-```text
-active-equalizerapo.txt
-active-parametric-eq.txt
-```
-
-The PipeWire snippet path is:
-
-```text
-~/.config/pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf
-```
-
-Restart PipeWire after changing system-level PipeWire configuration:
-
-```bash
-systemctl --user restart pipewire pipewire-pulse
-```
-
-## GUI shortcut
-
-The GUI registers this global shortcut:
-
-```text
-Ctrl+Alt+E
-```
-
-It toggles the main window while the app is running in tray mode.
-
-## Platform limitations
-
-Equalizer APO install/reinstall and Device Selector are Windows-only backend actions. On Linux these GUI actions return clear errors instead of trying to launch PowerShell or Windows executables.
-
-## Legacy migration
-
-If a previous `SmartEqualizerAPOPresetsManager` installation exists, SmartEQPresetSwitcher migrates the old per-user config folder to the new name on startup when the new folder does not already exist.
-
-Old managed config markers are also recognized, so rebuilding the active config upgrades them to the new SmartEQPresetSwitcher markers.
-
-## Linux GUI and tray behavior
-
-Normal desktop launches open the main GUI. Explicit tray/background launches use:
-
-```bash
-smart_eq_preset_switcher --tray
-smart-eq-preset-switcher --tray
-```
-
-The tray menu uses the app's own About modal instead of a native blocking tray dialog on Linux. This avoids AppIndicator/KDE cases where a native dialog can fail to appear behind the tray menu.
-
-KDE may show a WebKit/Tauri tray app as multiple processes. That is expected for GTK/WebKit applications and is not by itself a memory leak. Treat it as a leak only if RSS keeps growing while idle.
-
-## Linux diagnostics
-
-App log:
-
-```bash
-cat ~/.config/SmartEQPresetSwitcher/logs/application.log
-```
-
-Run foreground:
-
-```bash
-smart-eq-preset-switcher --gui 2>&1 | tee /tmp/smarteq-run.log
-```
-
-Systemd/journal/coredump checks:
-
-```bash
-journalctl --user -b --grep='SmartEQPresetSwitcher|smart-eq-preset-switcher|smart_eq_preset_switcher' --no-pager
-journalctl -b _COMM=smart-eq-preset-switcher --no-pager
-coredumpctl list smart-eq-preset-switcher smart_eq_preset_switcher
-coredumpctl info smart-eq-preset-switcher
-```
-
-## Runtime diagnostics on Linux
-
-If the tray appears but the GUI does not open, run the app from a terminal and inspect the app log plus systemd journal:
-
-```bash
-smart-eq-preset-switcher --gui 2>&1 | tee /tmp/smarteq-run.log
-cat ~/.config/SmartEQPresetSwitcher/logs/application.log
-journalctl --user -b --grep='SmartEQPresetSwitcher|smart-eq-preset-switcher|smart_eq_preset_switcher' --no-pager
-coredumpctl list smart-eq-preset-switcher smart_eq_preset_switcher
-```
-
-A normal Tauri/WebKitGTK desktop run may show multiple processes: the main app, a WebKit web process and a WebKit network process. That is not by itself a memory leak; a leak means the RSS keeps growing while idle.
-
-## KDE/Wayland Runtime Notes
-
-The default GUI launch path is optimized for reliability on KDE/Wayland/NVIDIA systems:
-
-- `GDK_BACKEND=x11` is forced by default unless `SMART_EQ_USE_WAYLAND=1` or `--wayland` is used.
-- `WINIT_UNIX_BACKEND=x11` is forced for the same reason.
-- WebKit accelerated compositing/DMABUF renderer are disabled by the packaged launcher for conservative KDE/NVIDIA behavior.
-- The Linux `--gui` path initializes the tray by default again; use `SMART_EQ_DISABLE_TRAY=1` for troubleshooting.
-
-This avoids the common runtime failure:
-
-```text
-Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display.
-```
-
-Explicit native Wayland test:
-
-```bash
-SMART_EQ_USE_WAYLAND=1 smart-eq-preset-switcher --gui
-smart-eq-preset-switcher --wayland --gui
-```
-
-Explicit tray/background mode:
-
-```bash
-smart-eq-preset-switcher --tray
-```
-
-Disable the GUI tray for troubleshooting:
-
-```bash
-SMART_EQ_DISABLE_TRAY=1 smart-eq-preset-switcher --gui
-```
-
-
-## Linux GUI notes
-
-Equalizer APO repair controls are Windows-only and are hidden on Linux. Linux workflows use preset management, TUI/headless boot-sync, and exported EQ files instead. GUI preset mutations keep the tray refresh best-effort so a tray failure does not break preset operations.
-
-The Linux backend status panel also detects whether PipeWire, pipewire-pulse/Pulse bridge, WirePlumber and EasyEffects are present or active, so the UI can separate “packages are installed” from “this preset has a PipeWire-routable parametric config”.
-
-
-## Tray and Apply behavior
-
-The Linux GUI starts with the tray enabled again. The packaged launcher forces X11/XWayland before GTK/WebKit/Tauri startup to avoid the KDE/Wayland protocol crash seen on some NVIDIA systems. To disable tray for troubleshooting:
-
-```bash
-SMART_EQ_DISABLE_TRAY=1 smart-eq-preset-switcher --gui
-```
-
-Apply on Linux now exports the active preset, attempts a user audio service reload, and then uses `pactl` to set/move streams to the generated EQ sink when available:
+**Apply and setup can briefly interrupt all playback.** When a preset generates a filter chain, both the desktop app and `--tui apply` request a reload of user audio services and use `pactl`, when available, to select the EQ sink and move streams. A raw export alone (for example, a preset containing only `Preamp: -4 dB`) needs no audio service. Explicit setup requires a compatible active preset and reports errors if the reload or automatic routing fails. A successful export does not guarantee a service restart, a working filter or correct routing. The equivalent service reload on a systemd desktop is:
 
 ```bash
 systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service
 ```
 
-Parametric AutoEQ presets are written directly for PipeWire `param_eq`. GraphicEQ-only presets are converted to a 31-band parametric approximation and then loaded through the same PipeWire filter-chain path.
+`try-restart` only restarts active services. Check the journal if services are missing or fail to start. On other desktops, use your session's audio controls or sign out and back in after first setup.
+
+### Generated files
+
+Paths below are relative to the user config directory. Edit the library preset, not these generated copies.
+
+| File | Purpose |
+| --- | --- |
+| `SmartEQPresetSwitcher/linux-eq/active-equalizerapo.txt` | Active preset text for compatible tools. |
+| `SmartEQPresetSwitcher/linux-eq/active-parametric-eq.txt` | Parametric input read by the PipeWire filter. |
+| `pipewire/pipewire.conf.d/99-smart-eq-preset-switcher-parametric-eq.conf` | Filter-chain definition for the virtual sink `smart-eq-preset-switcher.eq`. |
+
+**Preset exported only** means the raw export exists without a filter-chain snippet. **Linux EQ export ready** means the export and snippet exist. Neither confirms that a running stream uses the EQ sink.
+
+### Disable EQ safely
+
+**Disable EQ** and `--tui disable` use a soft bypass. The app records bypass, clears the active selection and writes a flat parametric preset:
+
+```text
+Preamp: -0.1 dB
+```
+
+This keeps the PipeWire configuration and other exports in place. Without the app’s filter-chain snippet, bypass is local and requires neither PipeWire nor systemd. With the snippet installed, bypass requests a reload without changing routing. A reload can briefly interrupt playback. Do not remove the snippet, unlink nodes, delete exports or force every stream to hardware as part of bypass: this can leave PipeWire or WirePlumber with a silent route. To resume EQ, select a preset and **Apply** it again. Turning off autorun is a separate setting.
+
+If a reload fails after **Apply** or **Disable EQ**, the selection or bypass is still saved. The terminal reports the failure with a nonzero exit code. Check `--tui list` for the saved state, then reload the audio session and check the live routing separately. Similarly, **Backup restored** followed by a warning means the new library is already in place; address the audio error rather than restoring the backup again.
+
+## Diagnostics
+
+If you hear no effect, play audio and compare the default sink, per-stream sink indices and the graph:
+
+```bash
+pactl get-default-sink
+pactl list short sinks
+pactl list short sink-inputs
+wpctl status --name
+pw-link -lI
+journalctl --user -b -u pipewire.service -u pipewire-pulse.service -u wireplumber.service -n 120 --no-pager
+```
+
+Look for `smart-eq-preset-switcher.eq` in the sink list. Compare its index with the sink column in `pactl list short sink-inputs`. A default sink alone does not tell you where an existing stream plays. PulseAudio sink names and indices, WirePlumber IDs and PipeWire node names are not interchangeable.
+
+For desktop startup issues, open **Settings → Logs** or run the installed app from a terminal and inspect the log and user journal:
+
+```bash
+smart-eq-preset-switcher --gui
+tail -n 120 "${XDG_CONFIG_HOME:-$HOME/.config}/SmartEQPresetSwitcher/logs/application.log"
+journalctl --user -b --grep='SmartEQPresetSwitcher|smart-eq-preset-switcher|smart_eq_preset_switcher' --no-pager
+```

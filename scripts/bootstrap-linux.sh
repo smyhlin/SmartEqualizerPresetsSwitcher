@@ -1,241 +1,133 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-APP_NAME="SmartEQPresetSwitcher"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NO_INSTALL=0
-SKIP_NPM=0
-SKIP_CHECK=0
-RUST_PROVIDER="auto"
-
-CROSS_WINDOWS=0
-
+install_tools=1
+check=1
+rust_provider=auto
+cross=0
 for arg in "$@"; do
   case "$arg" in
-    --no-install) NO_INSTALL=1 ;;
-    --skip-npm) SKIP_NPM=1 ;;
-    --skip-check) SKIP_CHECK=1 ;;
-    --rustup) RUST_PROVIDER="rustup" ;;
-    --rust) RUST_PROVIDER="rust" ;;
-    --cross-windows|--xwin) CROSS_WINDOWS=1 ;;
+    --no-install|--skip-system-install) install_tools=0 ;;
+    --skip-check|--no-check) check=0 ;;
+    --rustup) rust_provider=rustup ;;
+    --rust) rust_provider=rust ;;
+    --cross-windows|--xwin) cross=1 ;;
     -h|--help)
-      cat <<USAGE
-Bootstrap Linux dependencies for $APP_NAME.
+      cat <<'USAGE'
+Usage: scripts/bootstrap-linux.sh [options]
 
-Usage:
-  scripts/bootstrap-linux.sh [options]
+Prepare a Linux x86_64 host for native Rust/Slint builds on Arch or Debian/Ubuntu.
+  --no-install      Verify tools without installing packages, toolchains or targets.
+  --skip-check      Skip scripts/check-project.sh and its locked Cargo check.
+  --rust            Use distribution Rust packages.
+  --rustup          Use rustup and a stable toolchain.
+  --cross-windows   Also prepare LLVM, NSIS, cargo-xwin and the x64 MSVC target.
 
-Options:
-  --no-install      Do not install system packages, only verify tools.
-  --skip-npm        Do not run npm ci / npm install.
-  --skip-check      Do not run npm run check after npm install.
-  --rustup          Force installing Arch rustup package when Rust is missing.
-  --rust            Force installing Arch rust package when Rust is missing.
-  --cross-windows   Also install Windows cross-build tools (NSIS, LLVM, clang, lld).
-
-Arch note:
-  Arch packages 'rust' and 'rustup' conflict. In auto mode this script keeps
-  whichever Rust provider is already installed and only installs rustup if no
-  Rust toolchain is detected. Use --rust if you prefer the repository Rust
-  package instead of rustup.
-  When --cross-windows is set, this script uses yay to install NSIS from AUR.
+By default, keep an existing Rust installation. Arch's rust and rustup packages
+conflict. Cross-compilation requires rustup even with a system Rust installation.
+Optional AppImage builds require appimagetool separately on PATH.
 USAGE
-      exit 0
-      ;;
+      exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
-info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-
-if [[ "$(uname -s)" != "Linux" ]]; then
-  fail "This bootstrap script is Linux-only. Use scripts/bootstrap-windows.bat on Windows."
-fi
-
-ARCH="$(uname -m)"
-case "$ARCH" in
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+[[ $(uname -s) == Linux ]] || fail 'Run this script on Linux.'
+case "$(uname -m)" in
   x86_64|amd64) ;;
-  *) fail "Only Linux x86_64 is supported by this project bootstrap. Current arch: $ARCH" ;;
+  *) fail 'Only Linux x86_64 hosts are supported.' ;;
 esac
 
-cd "$ROOT_DIR"
+cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+if (( cross )) || [[ $rust_provider == rustup ]] || ! have cargo; then
+  export PATH="$cargo_bin:$PATH"
+fi
 
-if [[ "$NO_INSTALL" -eq 0 ]]; then
+# Use the same output directory whether run directly or by the package driver.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+
+if (( install_tools )); then
+  elevate=()
+  if (( EUID != 0 )); then
+    have sudo || fail 'Install dependencies manually and use --no-install, or install sudo.'
+    elevate=(sudo)
+  fi
   if have pacman; then
-    info "Detected Arch/pacman. Installing Tauri build dependencies."
-    packages=(
-      base-devel curl wget file openssl pkgconf
-      nodejs npm
-      webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg
-      appmenu-gtk-module xdotool fuse2 zstd tar
-    )
-
-    # Arch packages `rust` and `rustup` conflict.  Do not blindly install
-    # rustup when system Rust is already installed.  This was breaking
-    # bootstrap on machines that already have the official `rust` package.
-    case "$RUST_PROVIDER" in
+    packages=(base-devel git curl ca-certificates pkgconf fontconfig libx11 libxcursor libxi
+              libxrandr libxkbcommon libxkbcommon-x11 wayland zstd)
+    case "$rust_provider" in
       auto)
-        if have rustc && have cargo; then
-          info "Existing Rust toolchain detected. Keeping it."
-        elif have rustup; then
-          info "Existing rustup detected. Keeping it."
-        elif pacman -Qi rust >/dev/null 2>&1; then
-          warn "Arch 'rust' package is installed but rustc/cargo are not in PATH. Not installing rustup because it conflicts with rust."
-          warn "Open a new shell or fix PATH, then rerun this script."
-        else
-          packages+=(rustup)
-        fi
-        ;;
-      rustup)
-        if pacman -Qi rust >/dev/null 2>&1 && ! pacman -Qi rustup >/dev/null 2>&1; then
-          fail "Cannot install rustup while Arch 'rust' package is installed. Remove rust first or rerun with --rust."
-        fi
-        packages+=(rustup)
-        ;;
-      rust)
-        if pacman -Qi rustup >/dev/null 2>&1 && ! pacman -Qi rust >/dev/null 2>&1; then
-          fail "Cannot install rust while Arch 'rustup' package is installed. Remove rustup first or rerun with --rustup."
-        fi
-        packages+=(rust)
-        ;;
-      *) fail "Unsupported Rust provider: $RUST_PROVIDER" ;;
-    esac
-
-    if [[ "${EUID}" -eq 0 ]]; then
-      pacman -S --needed --noconfirm "${packages[@]}"
-    elif have sudo; then
-      sudo pacman -S --needed --noconfirm "${packages[@]}"
-    else
-      warn "sudo not found. Install manually: pacman -S --needed ${packages[*]}"
-    fi
-
-    if [[ "$CROSS_WINDOWS" -eq 1 ]]; then
-      info "Installing Windows cross-build tools (llvm, lld, clang)."
-      for pkg in llvm lld clang; do
-        if ! pacman -Qi "$pkg" >/dev/null 2>&1; then
-          if [[ "${EUID}" -eq 0 ]]; then
-            pacman -S --needed --noconfirm "$pkg"
-          elif have sudo; then
-            sudo pacman -S --needed --noconfirm "$pkg"
+        if ! have rustup && { ! have rustc || ! have cargo; }; then
+          if pacman -Q rust >/dev/null 2>&1; then
+            fail 'Arch rust is installed but not on PATH. Fix PATH rather than installing a conflicting rustup package.'
           fi
-        fi
-      done
-      if ! have makensis; then
-        if have yay; then
-          info "Installing nsis from AUR via yay."
-          yay -S --noconfirm nsis
-        elif have paru; then
-          info "Installing nsis from AUR via paru."
-          paru -S --noconfirm nsis
-        else
-          warn "makensis (NSIS) is required for Windows cross-build but is in AUR."
-          warn "Install it manually: yay -S nsis  (or paru -S nsis)"
-        fi
+          packages+=(rustup)
+        fi ;;
+      rustup)
+        if pacman -Q rust >/dev/null 2>&1; then fail 'Arch rust conflicts with rustup. Use --rust or keep automatic selection.'; fi
+        packages+=(rustup) ;;
+      rust)
+        if pacman -Q rustup >/dev/null 2>&1; then fail 'Arch rustup conflicts with rust. Use --rustup or keep automatic selection.'; fi
+        packages+=(rust) ;;
+    esac
+    if (( cross )); then packages+=(llvm clang lld); fi
+    "${elevate[@]}" pacman -S --needed --noconfirm "${packages[@]}"
+    if (( cross )) && ! have makensis; then
+      if have yay; then
+        yay -S --needed --noconfirm nsis
+      elif have paru; then
+        paru -S --needed --noconfirm nsis
+      else
+        fail 'Install nsis (makensis) from the AUR before cross-building.'
       fi
     fi
   elif have apt-get; then
-    info "Detected Debian/Ubuntu apt. Installing Tauri build dependencies."
-    packages=(
-      build-essential curl wget file pkg-config libssl-dev
-      nodejs npm rustc cargo
-      libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
-      libwebkit2gtk-4.1-dev libxdo-dev zstd tar
-    )
-    fuse_pkg=""
-    if apt-cache show libfuse2t64 >/dev/null 2>&1; then
-      fuse_pkg="libfuse2t64"
-    elif apt-cache show libfuse2 >/dev/null 2>&1; then
-      fuse_pkg="libfuse2"
-    fi
-    [[ -n "$fuse_pkg" ]] && packages+=("$fuse_pkg")
-    if [[ "${EUID}" -eq 0 ]]; then
-      apt-get update
-      DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-    elif have sudo; then
-      sudo apt-get update
-      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-    else
-      warn "sudo not found. Install manually: apt-get install ${packages[*]}"
-    fi
-
-    if [[ "$CROSS_WINDOWS" -eq 1 ]]; then
-      info "Installing Windows cross-build tools for Debian/Ubuntu."
-      local win_packages=(nsis llvm lld clang)
-      if [[ "${EUID}" -eq 0 ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get install -y "${win_packages[@]}" \
-          2>/dev/null || warn "Some cross-build packages may not be available; install them manually."
-      elif have sudo; then
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${win_packages[@]}" \
-          2>/dev/null || warn "Some cross-build packages may not be available; install them manually."
-      fi
-    fi
+    packages=(build-essential git curl ca-certificates pkg-config dpkg libfontconfig1-dev
+              libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev
+              libxkbcommon-x11-dev libwayland-dev)
+    if [[ $rust_provider == rust ]]; then packages+=(rustc cargo); fi
+    if (( cross )); then packages+=(llvm clang lld nsis); fi
+    "${elevate[@]}" apt-get update
+    "${elevate[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
   else
-    warn "Unsupported package manager. Install Node.js, npm, Rust, WebKitGTK 4.1, GTK3, AppIndicator, librsvg, libxdo, zstd, tar manually."
+    fail 'Unsupported package manager. Install dependencies manually and use --no-install.'
+  fi
+
+  # Debian stable can ship a compiler too old for Slint. Only install a local
+  # rustup when no compiler exists or a rustup-managed toolchain was requested.
+  if ! have rustup && { (( cross )) || [[ $rust_provider == rustup ]] || ! have cargo || ! have rustc; }; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+    export PATH="$cargo_bin:$PATH"
+  fi
+  if have rustup && { (( cross )) || [[ $rust_provider == rustup ]] || ! rustc --version >/dev/null 2>&1; }; then
+    if ! rustup which rustc >/dev/null 2>&1; then rustup default stable; fi
+  fi
+  if (( cross )); then
+    rustup target add x86_64-pc-windows-msvc
+    if ! have cargo-xwin; then cargo install --locked cargo-xwin; fi
   fi
 else
-  info "Skipping system package installation."
+  # In particular, do not let a rustup proxy auto-install a missing toolchain.
+  export RUSTUP_AUTO_INSTALL=0
 fi
 
-if have rustup; then
-  info "Ensuring stable Rust toolchain is available."
-  rustup toolchain install stable >/dev/null
-  rustup default stable >/dev/null
-else
-  info "Using system Rust toolchain."
-fi
-
+tools=(cc c++ pkg-config rustc cargo)
+if (( cross )) || [[ $rust_provider == rustup ]]; then tools+=(rustup); fi
+if (( cross )); then tools+=(cargo-xwin clang llvm-rc lld-link makensis); fi
 missing=()
-for cmd in node npm cargo rustc; do
-  have "$cmd" || missing+=("$cmd")
+for tool in "${tools[@]}"; do
+  have "$tool" || missing+=("$tool")
 done
-if (( ${#missing[@]} > 0 )); then
-  fail "Missing required tools: ${missing[*]}"
-fi
-
-info "Tool versions"
-node --version
-npm --version
+if (( ${#missing[@]} )); then fail "Missing required tools: ${missing[*]}"; fi
 rustc --version
 cargo --version
-
-if [[ "$SKIP_NPM" -eq 0 ]]; then
-  if [[ -f package-lock.json ]]; then
-    info "Installing frontend dependencies with npm ci."
-    npm ci
-  else
-    info "package-lock.json not found. Installing frontend dependencies with npm install."
-    npm install
-  fi
-else
-  info "Skipping npm dependency installation."
+if (( cross )); then
+  rustup target list --installed | grep -Fxq x86_64-pc-windows-msvc \
+    || fail 'Missing Windows target. Run rustup target add x86_64-pc-windows-msvc.'
 fi
-
-if [[ "$SKIP_CHECK" -eq 0 ]]; then
-  info "Running project check."
-  npm run check
-fi
-
-if [[ "$CROSS_WINDOWS" -eq 1 ]]; then
-  if ! have rustup; then
-    if [[ -x "$HOME/.cargo/bin/rustup" ]]; then
-      export PATH="$HOME/.cargo/bin:$PATH"
-      info "Found rustup in ~/.cargo/bin (not in PATH). Added it."
-    else
-      info "Installing rustup side-by-side with system Rust (via official script, not pacman)."
-      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --no-modify-path --default-toolchain stable 2>&1
-      export PATH="$HOME/.cargo/bin:$PATH"
-    fi
-  fi
-  info "Installing Rust Windows MSVC target for cross-build."
-  rustup target add x86_64-pc-windows-msvc
-  if ! have cargo-xwin; then
-    info "Installing cargo-xwin for Windows cross-compilation."
-    cargo install --locked cargo-xwin
-  fi
-fi
-
-info "Linux bootstrap complete."
+if (( check )); then bash scripts/check-project.sh; fi
+printf 'Linux bootstrap complete.\n'

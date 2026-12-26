@@ -1,103 +1,65 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
-
-set ROOT_DIR=%~dp0..
-pushd "%ROOT_DIR%" >nul || exit /b 1
-
-set RUN_BOOTSTRAP=1
-set RUN_CHECK=1
-set CLEAN=0
-set TARGET=x86_64-pc-windows-msvc
+setlocal EnableExtensions DisableDelayedExpansion
+set "TARGET=x86_64-pc-windows-msvc"
+set "RUN_BOOTSTRAP=1"
+set "RUN_CHECK=1"
+set "CLEAN=0"
+set "INSTALL_OPTION="
 
 :parse_args
 if "%~1"=="" goto args_done
-if /I "%~1"=="--skip-bootstrap" set RUN_BOOTSTRAP=0& shift & goto parse_args
-if /I "%~1"=="--skip-check" set RUN_CHECK=0& shift & goto parse_args
-if /I "%~1"=="--no-check" set RUN_CHECK=0& shift & goto parse_args
-if /I "%~1"=="--clean" set CLEAN=1& shift & goto parse_args
-if /I "%~1"=="--nsis" shift & goto parse_args
-if /I "%~1"=="--help" goto help
-if /I "%~1"=="-h" goto help
+if /i "%~1"=="--skip-bootstrap" (set "RUN_BOOTSTRAP=0" & goto next_arg)
+if /i "%~1"=="--no-install" (set "INSTALL_OPTION=--no-install" & goto next_arg)
+if /i "%~1"=="--skip-check" (set "RUN_CHECK=0" & goto next_arg)
+if /i "%~1"=="--no-check" (set "RUN_CHECK=0" & goto next_arg)
+if /i "%~1"=="--clean" (set "CLEAN=1" & goto next_arg)
+if /i "%~1"=="--nsis" goto next_arg
+if /i "%~1"=="--help" goto help
+if /i "%~1"=="-h" goto help
 echo Unknown argument: %~1 1>&2
 exit /b 2
+:next_arg
+shift
+goto parse_args
 
 :help
-echo Build Windows x64 NSIS installer for SmartEQPresetSwitcher.
-echo.
-echo Usage:
-echo   scripts\build-windows.bat [--skip-bootstrap] [--skip-check] [--clean]
-echo.
-echo Output:
-echo   src-tauri\target\%TARGET%\release\bundle\nsis\*.exe
-echo.
-echo Prerequisites:
-echo   Run scripts\bootstrap-windows.bat first, or use bootstrap implicitly.
-echo   Requires MSVC build tools (cl.exe) from Visual Studio 2022 Build Tools
-echo   with "Desktop development with C++" workload.
+echo Build SmartEQPresetSwitcher for Windows x64 into dist\nsis.
+echo Usage: scripts\build-windows.bat [--clean] [--no-install] [--skip-bootstrap] [--skip-check] [--nsis]
+echo   --clean            Clean Windows release artifacts and previous installers.
+echo   --no-install       Verify prerequisites without installing tools or Rust targets.
+echo   --skip-bootstrap   Use the existing Windows build environment.
+echo   --skip-check       Skip cargo check before the release build.
 exit /b 0
 
 :args_done
-if /I not "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
-  if /I not "%PROCESSOR_ARCHITEW6432%"=="AMD64" (
-    echo ERROR: Only Windows x64 builds are supported. Current architecture: %PROCESSOR_ARCHITECTURE% 1>&2
-    exit /b 1
-  )
-)
-
-if "%CLEAN%"=="1" (
-  echo ==^> Cleaning build outputs
-  if exist build rmdir /s /q build
-  if exist .svelte-kit rmdir /s /q .svelte-kit
-  if exist src-tauri\target\%TARGET%\release\bundle rmdir /s /q src-tauri\target\%TARGET%\release\bundle
-  if exist src-tauri\target\release\bundle rmdir /s /q src-tauri\target\release\bundle
-)
-
-if "%RUN_BOOTSTRAP%"=="1" (
-  echo ==^> Running Windows bootstrap
-  if "%RUN_CHECK%"=="1" (
-    call scripts\bootstrap-windows.bat || exit /b 1
-  ) else (
-    call scripts\bootstrap-windows.bat --skip-check || exit /b 1
-  )
-) else (
-  echo ==^> Skipping bootstrap
-)
-
-if "%RUN_CHECK%"=="1" if "%RUN_BOOTSTRAP%"=="0" (
-  echo ==^> Running project check
-  call npm run check || exit /b 1
-)
-
-echo ==^> Verifying build tools before building
-where node >nul 2>nul || (echo ERROR: node not found. Run bootstrap first. 1>&2 & exit /b 1)
-where cargo >nul 2>nul || (echo ERROR: cargo not found. Run bootstrap first. 1>&2 & exit /b 1)
-where rustc >nul 2>nul || (echo ERROR: rustc not found. Run bootstrap first. 1>&2 & exit /b 1)
-
-where cl.exe >nul 2>nul
-if errorlevel 1 (
-  echo ERROR: cl.exe (MSVC C++ compiler) not found on PATH. 1>&2
-  echo Tauri requires the MSVC toolchain. Install Visual Studio 2022 Build Tools 1>&2
-  echo with "Desktop development with C++" workload, then use a "Developer Command Prompt". 1>&2
+if /i not "%PROCESSOR_ARCHITECTURE%"=="AMD64" if /i not "%PROCESSOR_ARCHITEW6432%"=="AMD64" (
+  echo ERROR: Only Windows x64 builds are supported. 1>&2
   exit /b 1
 )
+pushd "%~dp0.." || exit /b 1
+call :build
+set "RESULT=%errorlevel%"
+popd
+exit /b %RESULT%
 
-echo ==^> Checking Rust MSVC target
-rustup target list --installed 2>nul | findstr "%TARGET%" >nul
-if errorlevel 1 (
-  echo ==^> Installing Rust MSVC target: %TARGET%
-  rustup target add %TARGET%
+:build
+if "%RUN_BOOTSTRAP%"=="1" (
+  call scripts\bootstrap-windows.bat --skip-check %INSTALL_OPTION% || exit /b 1
 )
-
-where makensis.exe >nul 2>nul || echo WARN: makensis.exe not found on PATH. Tauri usually bundles NSIS, but if the build fails ensure NSIS is available.
-
-echo ==^> Building Windows NSIS installer
-call npm run tauri -- build --bundles nsis || exit /b 1
-
-echo ==^> Build artifacts:
-for /R src-tauri\target\%TARGET%\release\bundle\nsis %%F in (*.exe) do echo %%F
-if not exist src-tauri\target\%TARGET%\release\bundle\nsis\* (
-  for /R src-tauri\target\release\bundle\nsis %%F in (*.exe) do echo %%F
+if not defined CARGO_HOME set "CARGO_HOME=%USERPROFILE%\.cargo"
+set "PATH=%CARGO_HOME%\bin;%PATH%;%ProgramFiles(x86)%\NSIS;%ProgramFiles%\NSIS"
+where makensis.exe >nul 2>nul || (
+  echo ERROR: NSIS 3 is required. Run scripts\bootstrap-windows.bat. 1>&2
+  exit /b 1
 )
-
-popd >nul
+if "%CLEAN%"=="1" (
+  cargo clean --release --target %TARGET% --target-dir target || exit /b 1
+  if exist "dist\nsis\SmartEQPresetSwitcher-*-x64-setup.exe" del /q "dist\nsis\SmartEQPresetSwitcher-*-x64-setup.exe"
+)
+if "%RUN_CHECK%"=="1" (
+  cargo check --locked --target %TARGET% --target-dir target || exit /b 1
+)
+cargo build --locked --release --target %TARGET% --target-dir target --bin smart_eq_preset_switcher || exit /b 1
+if not exist "dist\nsis\" mkdir "dist\nsis" || exit /b 1
+makensis.exe /NOCD scripts\installer.nsi || exit /b 1
 exit /b 0
